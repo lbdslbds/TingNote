@@ -1,0 +1,20 @@
+$ErrorActionPreference = 'Stop'
+$folder = Join-Path $PSScriptRoot '..\artifacts\portable'
+$zip = Join-Path $PSScriptRoot '..\artifacts\TingNote-win-x64.zip'
+foreach ($file in @('TingNote.exe','Microsoft.UI.Xaml.dll','sherpa-onnx-c-api.dll','onnxruntime.dll','Assets\AppIcon.ico')) {
+    if (!(Test-Path -LiteralPath (Join-Path $folder $file))) { throw "Missing $file" }
+}
+if (!(Get-ChildItem $folder -File -Filter *.pri)) { throw "WinUI resources missing" }
+$exe = Get-Item (Join-Path $folder TingNote.exe)
+if ($exe.Length -lt 1MB -or (Test-Path (Join-Path $folder 'coreclr.dll'))) { throw 'Expected a Native AOT executable.' }
+$unexpected = Get-ChildItem $folder -Recurse -File | Where-Object {
+    $_.Extension -in @('.onnx','.model','.wav','.bz2','.pfx','.key') -or $_.Name -in @('tokens.txt','settings.json')
+}
+if ($unexpected) { throw "Private data or models found in publish folder: $unexpected" }
+Copy-Item -LiteralPath "$PSScriptRoot\..\README.md" -Destination $folder
+Copy-Item -LiteralPath "$PSScriptRoot\..\THIRD-PARTY-NOTICES.md" -Destination $folder
+[IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path -LiteralPath $folder).Path, $zip, 'Optimal', $false)
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+"$hash  TingNote-win-x64.zip" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
+Write-Output "SHA256 $hash"
+Write-Output "Native executable $($exe.Length) bytes. ZIP $((Get-Item $zip).Length) bytes. No model or recording files."

@@ -26,3 +26,32 @@ jobs:
         run: dotnet --version
       - name: Verify storage, model download and real streaming recognition
         run: dotnet run --project Tests/TingNote.Tests.csproj -c Release -- --asr
+
+  portable:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - name: Render Windows icon
+        run: ./scripts/Icon.ps1
+      - name: Restore and audit stable packages
+        run: |
+          dotnet restore TingNote.csproj -p:Platform=x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet package list --project TingNote.csproj --outdated --include-transitive --no-restore
+      - name: Publish WinUI Native AOT
+        run: dotnet publish TingNote.csproj -c Release -r win-x64 -p:Platform=x64 -p:DebugSymbols=false -p:DebugType=None -o artifacts/portable
+      - name: Validate and zip portable application
+        run: ./scripts/Package.ps1
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: TingNote-win-x64
+          path: |
+            artifacts/TingNote-win-x64.zip
+            artifacts/TingNote-win-x64.zip.sha256
+          if-no-files-found: error

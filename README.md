@@ -1,0 +1,27 @@
+# 听记 · TingNote
+
+[![Windows](https://github.com/lbdslbds/TingNote/actions/workflows/windows.yml/badge.svg)](https://github.com/lbdslbds/TingNote/actions/workflows/windows.yml)　[下载 Windows x64 便携版](https://github.com/lbdslbds/TingNote/releases/latest/download/TingNote-win-x64.zip)
+
+一边录音，一边看中英文字幕。使用 WinUI 3、.NET 11 Native AOT 和本地 X-ASR。便携版不含模型。
+
+## 开始使用
+
+1. 在 Windows 10 2004 或更新的 x64 系统上完整解压 ZIP，双击 `TingNote.exe`。请保留同目录的运行库和资源文件。
+2. 点左下角的 **设置 → 下载模型**。首次下载约 134 MB，应用会验证 SHA-256 并解压。网络不稳定时也可以手动下载 [X-ASR 480 ms INT8 中英文标点版](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2)，再选 **从压缩包导入**。
+3. 选好分组，点击 **新建录音**，立即从 Windows 默认麦克风录音。没装模型也可以录，结束后再安装模型并点 **转写此录音**。
+4. 中间显示实时文本，分句后显示时间和低分提示。点 **结束录音** 等待尾句保存。录音可回放、搜索、重命名、移组、复制文字或重新转写。
+5. **设置** 可填写姓名与关注词，打开或测试 Windows 通知。提醒包括签到、点名、提问、作业和关注词。录音中的 **提醒** 页保留事件记录。重新转写仅在本机计算，成功后替换旧文字和事件并清空摘要。
+
+## DeepSeek 与隐私
+
+- 默认在本机录音和识别。请只在允许录音的场合使用。下载模型及使用可选的外部服务需要联网。
+- 在设置中填写 API 地址、模型名和密钥。预填地址为 `https://api.deepseek.com`，模型为 `deepseek-flash`。也接受带 `/v1` 或完整 `/chat/completions` 路径的兼容接口。远程地址必须使用 HTTPS。密钥通过 Windows DPAPI 按当前账户保护。
+- 开启复核后，低分或含模糊事件线索的候选句才会发送，单次最多 240 个字符。匹配关注词的句子仅在本地判定。5 秒超时，调用间隔至少 6 秒。请求失败时保留明确的本地匹配。分数取解码词元概率的几何平均值，没有经过准确率校准。提醒可能误报或漏报。
+- 结束录音后在 **摘要** 确认发送，才会将该段完整转写交给配置的服务。长文本分段归纳后合并。服务可能收费，文字可能包含隐私，请确认服务地址与内容。音频不会发送给 DeepSeek。
+- 便携指免安装。录音 WAV、转写及摘要 JSON 保存在 `%LOCALAPPDATA%\TingNote\Recordings`，这些内容是明文。模型位于同级 `Models`，配置位于 `settings.json`。升级时可以直接替换程序目录。删除程序目录不会删除本地数据。
+
+## 云端构建
+
+[GitHub Actions](https://github.com/lbdslbds/TingNote/actions) 在 Windows 上用 .NET 11 稳定版 SDK 运行核心测试、实际下载并验证官方模型、识别中英文样例，并独立发布自包含的 win-x64 Native AOT 应用。打包脚本检查必需文件、拒绝携带模型或录音、生成 ZIP 和 SHA-256。工作流只需要仓库读取权限，不使用任何 DeepSeek 密钥。
+
+详见 [构建流程](.github/workflows/windows.yml) 与 [第三方依赖](THIRD-PARTY-NOTICES.md)。

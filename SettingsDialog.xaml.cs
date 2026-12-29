@@ -1,0 +1,138 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using TingNote.Core;
+
+namespace TingNote;
+
+public sealed partial class SettingsDialog : ContentDialog
+{
+    private readonly ModelStore store;
+    private readonly Library library;
+    private readonly Func<string?> test;
+    private CancellationTokenSource? installation;
+    public Preferences Value { get; private set; }
+
+    public SettingsDialog(Preferences current, ModelStore store, Library library, Func<string?> test)
+    {
+        InitializeComponent();
+        this.store = store;
+        this.library = library;
+        this.test = test;
+        Value = current;
+        Address.Text = current.Endpoint;
+        ModelName.Text = current.Model;
+        bool hasKey = current.GetKey().Length > 0;
+        ApiKey.PlaceholderText = hasKey ? "已有密钥，留空保留" : "请输入密钥";
+        Forget.Visibility = hasKey ? Visibility.Visible : Visibility.Collapsed;
+        Cloud.IsOn = current.Review;
+        Notifications.IsOn = current.Notify;
+        Words.Text = current.Keywords;
+        Threshold.Value = current.Threshold;
+        ModelInfo();
+    }
+
+    private void ModelInfo()
+    {
+        ModelHint.Text = store.Installed ? "已安装  ·  480 ms 流式识别  ·  INT8 标点版"
+            : "未安装  ·  从 GitHub 下载约 134 MB，安装后可离线使用。";
+        Download.Content = store.Installed ? "重新下载" : "下载模型";
+        Progress.Visibility = Visibility.Collapsed;
+        Import.IsEnabled = IsPrimaryButtonEnabled = true;
+    }
+
+    private void Message(string text, bool success = false)
+    {
+        Notice.Severity = success ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
+        Notice.Message = text;
+        Notice.IsOpen = true;
+    }
+
+    private async void Download_Click(object sender, RoutedEventArgs e)
+    {
+        if (installation is not null) { installation.Cancel(); return; }
+        await Install(null);
+    }
+
+    private async void Import_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(App.Shell.AppWindow.Id);
+            picker.FileTypeFilter.Add(".bz2");
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null) await Install(file.Path);
+        }
+        catch (Exception ex) { Message(ex.Message); }
+    }
+
+    private async Task Install(string? archive)
+    {
+        Notice.IsOpen = false;
+        IsPrimaryButtonEnabled = Import.IsEnabled = false;
+        Download.Content = "取消安装";
+        Progress.Value = 0;
+        Progress.Visibility = Visibility.Visible;
+        ModelHint.Text = "正在校验模型来源…";
+        using var cancel = new CancellationTokenSource();
+        installation = cancel;
+        var progress = new Progress<int>(p =>
+        {
+            if (installation != cancel) return;
+            Progress.Value = p;
+            ModelHint.Text = p >= 95 ? "正在校验并解压…" : $"下载中  ·  {p * 100 / 95}%";
+        });
+        try
+        {
+            await store.InstallAsync(progress, cancel.Token, archive);
+            Message("模型已安装，关闭设置后即可实时转写。", true);
+        }
+        catch (OperationCanceledException) { Message(cancel.IsCancellationRequested ? "已取消安装。" : "下载超时，可重试或导入压缩包。"); }
+        catch (Exception ex) { Message("安装失败，可重试或导入官方压缩包。" + ex.Message); }
+        finally { installation = null; ModelInfo(); }
+    }
+
+    private void Dialog_Closing(ContentDialog sender, ContentDialogClosingEventArgs args)
+    {
+        if (installation is not null)
+        {
+            args.Cancel = true;
+            installation.Cancel();
+        }
+    }
+
+    private void Test_Click(object sender, RoutedEventArgs e)
+    {
+        string? error = test();
+        Message(error ?? "已发送测试通知，请查看 Windows 通知中心。", error is null);
+    }
+
+    private void Save_Click(ContentDialog sender, ContentDialogButtonClickEventArgs args)
+    {
+        try
+        {
+            string address = Address.Text.Trim();
+            if (address.Length == 0) address = "https://api.deepseek.com";
+            var endpoint = DeepSeek.Address(address);
+            string entered = ApiKey.Password.Trim();
+            if (entered.Length == 0 && Forget.IsChecked != true && Value.ProtectedKey.Length > 0 &&
+                endpoint != DeepSeek.Address(Value.Endpoint))
+                throw new InvalidOperationException("更改接口地址时需重新输入密钥，或勾选清除旧密钥。");
+            string key = entered.Length > 0 ? entered : Forget.IsChecked == true ? "" : Value.GetKey();
+            if (Cloud.IsOn && key.Length == 0) throw new InvalidOperationException("启用复核前请填写 API 密钥。");
+            if (string.IsNullOrWhiteSpace(ModelName.Text)) throw new InvalidOperationException("请填写模型名称。");
+            var next = (Value with
+            {
+                Keywords = Words.Text.Trim(), Notify = Notifications.IsOn, Review = Cloud.IsOn,
+                Threshold = double.IsNaN(Threshold.Value) ? 75 : (int)Math.Clamp(Threshold.Value, 1, 99),
+                Model = ModelName.Text.Trim(), Endpoint = address
+            }).WithKey(key);
+            library.Save(next);
+            Value = next;
+        }
+        catch (Exception ex)
+        {
+            args.Cancel = true;
+            Message(ex.Message);
+        }
+    }
+}
