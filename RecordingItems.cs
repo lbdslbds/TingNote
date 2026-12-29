@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System.ComponentModel;
 using TingNote.Core;
@@ -17,9 +18,11 @@ public sealed partial class GroupItem(string? value, Preferences prefs)
         new(Windows.UI.Color.FromArgb(alpha, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
 }
 
-public sealed partial class NoteItem(Note value, Preferences prefs, string length) : INotifyPropertyChanged
+public sealed partial class NoteItem(Note value, Preferences prefs, string length, Func<Note, MenuFlyout> commands) : INotifyPropertyChanged
 {
     public Note Value { get; } = value;
+    // Create a native context flyout only when the virtualized row is realized.
+    public MenuFlyout Menu => commands(Value);
     public string Name => Value.Title;
     public string Date => Value.Started.ToString("yyyy/M/d HH:mm");
     public string Group => Value.Group;

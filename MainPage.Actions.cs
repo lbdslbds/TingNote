@@ -3,7 +3,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
 using TingNote.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -22,26 +21,17 @@ public sealed partial class MainPage
         if (!Busy && current is { } note) Actions(note, true).ShowAt(More);
     }
 
-    private void Notes_ContextRequested(UIElement sender, ContextRequestedEventArgs e)
-    {
-        if (Busy) return;
-        bool pointer = e.TryGetPosition(Notes, out var point);
-        var target = e.OriginalSource as DependencyObject;
-        while (target is not null && target != Notes && target is not ListViewItem)
-            target = VisualTreeHelper.GetParent(target);
-        var row = (target as ListViewItem)?.Content as NoteItem;
-        if (!pointer) row ??= Notes.SelectedItem as NoteItem;
-        if (row is null) return;
-        e.Handled = true;
-        var menu = Actions(row.Value, false);
-        if (pointer) menu.ShowAt(Notes, new FlyoutShowOptions { Position = point });
-        else menu.ShowAt(Notes.ContainerFromItem(row) as FrameworkElement ?? Notes);
-    }
-
     private async void Notes_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (Busy || Notes.SelectedItem is not NoteItem row || e.KeyStatus.IsMenuKeyDown ||
             (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0) return;
+        if (e.Key == VirtualKey.Application || (e.Key == VirtualKey.F10 &&
+            (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0))
+        {
+            e.Handled = true;
+            if (!e.KeyStatus.WasKeyDown) row.Menu.ShowAt(Notes.ContainerFromItem(row) as FrameworkElement ?? Notes);
+            return;
+        }
         Func<Note, Task>? action = e.Key switch
         {
             VirtualKey.F2 => RenameAsync,
@@ -58,6 +48,7 @@ public sealed partial class MainPage
     private MenuFlyout Actions(Note note, bool detail)
     {
         MenuFlyout menu = new();
+        if (detail) menu.Placement = FlyoutPlacementMode.BottomEdgeAlignedRight;
         void Command(string title, string glyph, string key, Func<Note, Task> action)
         {
             var item = new MenuFlyoutItem

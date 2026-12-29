@@ -11,6 +11,7 @@ namespace TingNote;
 
 public sealed partial class LineItem(Segment value, int threshold)
 {
+    public override string ToString() => $"{Stamp} {Text}";
     public string Stamp { get; } = Note.Clock(value.Time);
     public string Text { get; } = value.Text;
     public string Score { get; } = value.Confidence is double s && s * 100 < threshold ? $"待核 {s:P0}" : "";
@@ -97,7 +98,8 @@ public sealed partial class MainPage : Page
             if (query.Length > 0 && !note.Title.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                 !note.Segments.Any(s => s.Text.Contains(query, StringComparison.OrdinalIgnoreCase))) continue;
             if (note == focus) selected = Notes.Items.Count;
-            Notes.Items.Add(new NoteItem(note, prefs, capture is not null && current == note ? "录音中" : Note.Clock(note.Seconds)));
+            Notes.Items.Add(new NoteItem(note, prefs,
+                capture is not null && current == note ? "录音中" : Note.Clock(note.Seconds), item => Actions(item, false)));
         }
         ListHint.Text = query.Length > 0 ? "未找到匹配的录音" : group is null ? "暂无录音" : "分组中暂无录音";
         ListHint.Visibility = Visible(Notes.Items.Count == 0);

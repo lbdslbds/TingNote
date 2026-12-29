@@ -51,18 +51,18 @@
                     <ComboBox.ItemTemplate>
                         <DataTemplate x:DataType="local:GroupItem">
                             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="9">
-                                <Ellipse Width="9" Height="9" Fill="{x:Bind Color}" Visibility="{x:Bind Dot}" />
-                                <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                <Ellipse Width="9" Height="9" Fill="{x:Bind Color, Mode=OneTime}" Visibility="{x:Bind Dot, Mode=OneTime}" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind Name, Mode=OneTime}" TextTrimming="CharacterEllipsis" />
                             </Grid>
                         </DataTemplate>
                     </ComboBox.ItemTemplate>
                 </ComboBox>
                 <Button x:Name="AddGroup" Grid.Column="1" ToolTipService.ToolTip="新建分组" Click="AddGroup_Click"
-                        AutomationProperties.Name="新建分组" Style="{StaticResource SubtleButtonStyle}" Width="32" Padding="0">
+                        AutomationProperties.Name="新建分组" Style="{StaticResource SubtleButtonStyle}" Width="32" Height="32" Padding="0">
                     <FontIcon Glyph="&#xE710;" FontSize="16" />
                 </Button>
                 <Button x:Name="ManageGroups" Grid.Column="2" ToolTipService.ToolTip="管理分组" Click="ManageGroups_Click"
-                        AutomationProperties.Name="管理分组" Style="{StaticResource SubtleButtonStyle}" Width="32" Padding="0">
+                        AutomationProperties.Name="管理分组" Style="{StaticResource SubtleButtonStyle}" Width="32" Height="32" Padding="0">
                     <FontIcon Glyph="&#xE8B7;" FontSize="16" />
                 </Button>
             </Grid>
@@ -70,7 +70,7 @@
                      TextChanged="Search_Changed" />
             <Grid Grid.Row="4">
                 <ListView x:Name="Notes" SelectionMode="Single" SelectionChanged="Notes_Changed"
-                          ContextRequested="Notes_ContextRequested" PreviewKeyDown="Notes_KeyDown" AutomationProperties.Name="录音列表">
+                          PreviewKeyDown="Notes_KeyDown" AutomationProperties.Name="录音列表">
                     <ListView.Resources>
                         <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
                     </ListView.Resources>
@@ -84,23 +84,23 @@
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:NoteItem">
                             <Grid CornerRadius="9" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                  AutomationProperties.Name="{x:Bind Name}">
+                                  AutomationProperties.Name="{x:Bind Name, Mode=OneTime}" ContextFlyout="{x:Bind Menu, Mode=OneTime}">
                                 <Border CornerRadius="9" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" />
                                 <Border CornerRadius="9" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="1.5"
                                         Visibility="{x:Bind Selection, Mode=OneWay}" />
-                                <Border Width="3" HorizontalAlignment="Left" CornerRadius="2" Background="{x:Bind Accent}" Margin="4,12,0,12" />
+                                <Border Width="3" HorizontalAlignment="Left" CornerRadius="2" Background="{x:Bind Accent, Mode=OneTime}" Margin="4,12,0,12" />
                                 <StackPanel Spacing="7" Margin="15,11,12,11">
                                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                                        <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                                                   ToolTipService.ToolTip="{x:Bind Name}" />
+                                        <TextBlock Text="{x:Bind Name, Mode=OneTime}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                   ToolTipService.ToolTip="{x:Bind Name, Mode=OneTime}" />
                                         <Border Grid.Column="1" MaxWidth="80" Padding="7,2" CornerRadius="5"
-                                                Background="{x:Bind Tint}" Visibility="{x:Bind HasGroup}">
-                                            <TextBlock Text="{x:Bind Group}" FontSize="12" TextTrimming="CharacterEllipsis"
-                                                       ToolTipService.ToolTip="{x:Bind Group}" />
+                                                Background="{x:Bind Tint, Mode=OneTime}" Visibility="{x:Bind HasGroup, Mode=OneTime}">
+                                            <TextBlock Text="{x:Bind Group, Mode=OneTime}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                                       ToolTipService.ToolTip="{x:Bind Group, Mode=OneTime}" />
                                         </Border>
                                     </Grid>
                                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
-                                        <TextBlock Text="{x:Bind Date}" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{x:Bind Date, Mode=OneTime}" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Grid.Column="1" Text="{x:Bind Length, Mode=OneWay}" Style="{StaticResource Hint}" />
                                     </Grid>
                                 </StackPanel>
@@ -122,7 +122,7 @@
                         <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="12" />
                     </Grid>
                 </Button>
-                <Button x:Name="Settings" Click="Settings_Click" HorizontalAlignment="Stretch"
+                <Button x:Name="Settings" AutomationProperties.Name="设置" Click="Settings_Click" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Stretch" Style="{StaticResource SubtleButtonStyle}" Padding="8,10">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
                         <FontIcon Glyph="&#xE713;" FontSize="17" />
