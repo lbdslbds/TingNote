@@ -1,4 +1,5 @@
 using TingNote.Core;
+using NAudio.Wave;
 
 static void Check(bool passed, string name)
 {
@@ -64,6 +65,22 @@ try
         Check(events.Any(x => !x.Final) && final.Count > 0, "流式结果和尾句提交");
         Check(text.Contains("Monday", StringComparison.OrdinalIgnoreCase) && text.Contains("星期"), "中英文混合录音识别");
         Check(final.All(x => x.Confidence is > 0 and <= 1), "真实解码分数");
+        string sample = Path.Combine(models.Folder, "test_wavs", "0.wav");
+        foreach (var installed in new[] { false, true })
+        {
+            List<string> warnings = [];
+            List<Recognition> streamed = [];
+            string audio = library.Audio(new Note());
+            using var capture = new Capture(audio, warnings.Add, new SampleInput(sample));
+            capture.Start(installed ? models.Folder : null, streamed.Add);
+            await capture.StopAsync();
+            using var original = new WaveFileReader(sample);
+            using var recorded = new WaveFileReader(audio);
+            Check(warnings.Count == 0 && recorded.Length == original.Length && capture.Seconds > 1,
+                $"模拟麦克风写入完整 WAV，模型启用={installed}");
+            string received = string.Join(" ", streamed.Where(x => x.Final).Select(x => x.Sentence.Text));
+            Check(received == (installed ? text : ""), installed ? "实时录音尾句与离线转写一致" : "无模型时仅录音");
+        }
     }
 }
 finally { Directory.Delete(root, true); }
@@ -80,4 +97,23 @@ sealed class FakeHandler : HttpMessageHandler
             : """{"choices":[{"message":{"content":"课程摘要"}}]}""";
         return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(result) };
     }
+}
+
+sealed class SampleInput(string sample) : IWaveIn
+{
+    public WaveFormat WaveFormat { get; set; } = new(16000, 16, 1);
+    public event EventHandler<WaveInEventArgs>? DataAvailable;
+    public event EventHandler<StoppedEventArgs>? RecordingStopped;
+
+    public void StartRecording()
+    {
+        using var file = new WaveFileReader(sample);
+        var data = new byte[2560];
+        int n;
+        while ((n = file.Read(data, 0, data.Length)) > 0)
+            DataAvailable?.Invoke(this, new WaveInEventArgs(data, n));
+    }
+
+    public void StopRecording() => RecordingStopped?.Invoke(this, new StoppedEventArgs());
+    public void Dispose() { }
 }

@@ -71,3 +71,5 @@ settings.json
 [Rr]ecordings/
 ui-test-artifacts/
 Assets/AppIcon.ico
+.vscode/
+Assets/*.png

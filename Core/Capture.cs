@@ -7,11 +7,7 @@ namespace TingNote.Core;
 // File writes are independent of the decoder. A slow model cannot stall the microphone.
 public sealed class Capture : IDisposable
 {
-    private readonly WaveIn input = new()
-    {
-        DeviceNumber = -1, WaveFormat = new WaveFormat(StreamingAsr.Rate, 16, 1),
-        NumberOfBuffers = 5, BufferMilliseconds = 80
-    };
+    private readonly IWaveIn input;
     private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Channel<byte[]> audio = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(750)
         { SingleReader = true, SingleWriter = true });
@@ -29,10 +25,16 @@ public sealed class Capture : IDisposable
     public float Level => Volatile.Read(ref level);
     public Task Completion => stopped.Task;
 
-    public Capture(string path, Action<string> warning)
+    public Capture(string path, Action<string> warning, IWaveIn? source = null)
     {
         this.warning = warning;
-        writer = new WaveFileWriter(path, input.WaveFormat);
+        input = source ?? new WaveIn
+        {
+            DeviceNumber = -1, WaveFormat = new WaveFormat(StreamingAsr.Rate, 16, 1),
+            NumberOfBuffers = 5, BufferMilliseconds = 80
+        };
+        try { writer = new WaveFileWriter(path, input.WaveFormat); }
+        catch { input.Dispose(); throw; }
         input.DataAvailable += Write;
         input.RecordingStopped += (_, e) =>
         {

@@ -37,4 +37,18 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.261119100" PrivateAssets="all" />
     <PackageReference Include="System.Numerics.Tensors" Version="11.0.1" />
   </ItemGroup>
+  <!-- WindowsAppSDK #6394, #6720. Unpackaged Native AOT publishes may omit
+       both the app PRI and loose XBFs even when build output contains them. -->
+  <Target Name="PublishAppResources" AfterTargets="Publish">
+    <ItemGroup>
+      <AppIndex Include="$(ProjectPriFullPath)" Condition="Exists('$(ProjectPriFullPath)')" />
+      <AppIndex Include="$(TargetDir)$(AssemblyName).pri" Condition="'@(AppIndex)' == '' And Exists('$(TargetDir)$(AssemblyName).pri')" />
+      <AppIndex Include="$(TargetDir)resources.pri" Condition="'@(AppIndex)' == '' And Exists('$(TargetDir)resources.pri')" />
+      <CompiledPage Include="$(TargetDir)**\*.xbf" />
+      <CompiledPage Include="$(IntermediateOutputPath)**\*.xbf" Condition="'@(CompiledPage)' == ''" />
+    </ItemGroup>
+    <Message Importance="High" Text="Application PRI: @(AppIndex) | XAML: @(CompiledPage)" />
+    <Copy SourceFiles="@(AppIndex)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(CompiledPage)" DestinationFiles="@(CompiledPage->'$(PublishDir)\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

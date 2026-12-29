@@ -4,8 +4,13 @@ $zip = Join-Path $PSScriptRoot '..\artifacts\TingNote-win-x64.zip'
 foreach ($file in @('TingNote.exe','Microsoft.UI.Xaml.dll','sherpa-onnx-c-api.dll','onnxruntime.dll','Assets\AppIcon.ico')) {
     if (!(Test-Path -LiteralPath (Join-Path $folder $file))) { throw "Missing $file" }
 }
-Get-ChildItem $folder -File | Where-Object { $_.Extension -in '.pri', '.xbf' } | Select-Object Name,Length
-if (!(Test-Path -LiteralPath (Join-Path $folder 'resources.pri'))) { throw "Application resources.pri missing" }
+$resources = Get-ChildItem $folder -File | Where-Object { $_.Extension -in '.pri', '.xbf' }
+$resources | ForEach-Object { Write-Output "$($_.Name) $($_.Length)" }
+if (!($resources | Where-Object { $_.Name -in 'TingNote.pri','resources.pri' -and $_.Length -gt 0 })) {
+    Get-ChildItem "$PSScriptRoot\..\bin","$PSScriptRoot\..\obj" -Recurse -File -Include '*.pri','*.xbf' |
+        ForEach-Object { Write-Output $_.FullName }
+    throw "Application resource index missing"
+}
 $exe = Get-Item (Join-Path $folder TingNote.exe)
 if ($exe.Length -lt 1MB -or (Test-Path (Join-Path $folder 'coreclr.dll'))) { throw 'Expected a Native AOT executable.' }
 $unexpected = Get-ChildItem $folder -Recurse -File | Where-Object {
