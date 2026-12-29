@@ -61,10 +61,10 @@
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:NoteItem">
                             <StackPanel Spacing="5">
-                                <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{x:Bind Name, Mode=OneTime}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
-                                    <TextBlock Text="{x:Bind Date}" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind Length}" Style="{StaticResource Hint}" />
+                                    <TextBlock Text="{x:Bind Date, Mode=OneTime}" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Length, Mode=OneTime}" Style="{StaticResource Hint}" />
                                 </Grid>
                             </StackPanel>
                         </DataTemplate>
@@ -151,10 +151,10 @@
                                     <DataTemplate x:DataType="local:LineItem">
                                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
                                             <StackPanel Spacing="4" MinWidth="60" Margin="0,4,0,0">
-                                                <TextBlock Text="{x:Bind Stamp}" Style="{StaticResource Hint}" FontFamily="Consolas" />
-                                                <TextBlock Text="{x:Bind Score}" FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                                <TextBlock Text="{x:Bind Stamp, Mode=OneTime}" Style="{StaticResource Hint}" FontFamily="Consolas" />
+                                                <TextBlock Text="{x:Bind Score, Mode=OneTime}" FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
                                             </StackPanel>
-                                            <TextBlock Grid.Column="1" Text="{x:Bind Text}" TextWrapping="Wrap" FontSize="17"
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Text, Mode=OneTime}" TextWrapping="Wrap" FontSize="17"
                                                        LineHeight="28" IsTextSelectionEnabled="True" />
                                         </Grid>
                                     </DataTemplate>

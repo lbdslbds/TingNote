@@ -50,6 +50,12 @@ try
         Check(!models.Installed, "初始环境没有模型");
         await models.InstallAsync(null, CancellationToken.None);
         Check(models.Installed, "下载并校验 X-ASR");
+        bool invalid = false;
+        string malformed = Path.Combine(root, "partial.tar.bz2");
+        File.WriteAllText(malformed, "incomplete download");
+        try { await models.InstallAsync(null, default, malformed); }
+        catch (InvalidDataException) { invalid = true; }
+        Check(invalid && models.Installed, "无效压缩包不会覆盖已有模型");
         List<Recognition> events = [];
         StreamingAsr.Transcribe(models.Folder, Path.Combine(models.Folder, "test_wavs", "0.wav"), events.Add, default);
         var final = events.Where(x => x.Final).Select(x => x.Sentence).ToList();

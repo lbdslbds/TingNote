@@ -4,7 +4,8 @@ $zip = Join-Path $PSScriptRoot '..\artifacts\TingNote-win-x64.zip'
 foreach ($file in @('TingNote.exe','Microsoft.UI.Xaml.dll','sherpa-onnx-c-api.dll','onnxruntime.dll','Assets\AppIcon.ico')) {
     if (!(Test-Path -LiteralPath (Join-Path $folder $file))) { throw "Missing $file" }
 }
-if (!(Get-ChildItem $folder -File -Filter *.pri)) { throw "WinUI resources missing" }
+Get-ChildItem $folder -File | Where-Object { $_.Extension -in '.pri', '.xbf' } | Select-Object Name,Length
+if (!(Test-Path -LiteralPath (Join-Path $folder 'resources.pri'))) { throw "Application resources.pri missing" }
 $exe = Get-Item (Join-Path $folder TingNote.exe)
 if ($exe.Length -lt 1MB -or (Test-Path (Join-Path $folder 'coreclr.dll'))) { throw 'Expected a Native AOT executable.' }
 $unexpected = Get-ChildItem $folder -Recurse -File | Where-Object {
@@ -13,6 +14,20 @@ $unexpected = Get-ChildItem $folder -Recurse -File | Where-Object {
 if ($unexpected) { throw "Private data or models found in publish folder: $unexpected" }
 Copy-Item -LiteralPath "$PSScriptRoot\..\README.md" -Destination $folder
 Copy-Item -LiteralPath "$PSScriptRoot\..\THIRD-PARTY-NOTICES.md" -Destination $folder
+Copy-Item -LiteralPath "$PSScriptRoot\..\notices" -Destination $folder -Recurse
+$packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget\packages' }
+$assets = Get-Content "$PSScriptRoot\..\obj\project.assets.json" -Raw | ConvertFrom-Json -AsHashtable
+foreach ($package in $assets.libraries.Keys) {
+    if ($package -notmatch '^Microsoft\.(WindowsAppSDK\.|Web\.WebView2)') { continue }
+    $path = Join-Path $packages $assets.libraries[$package].path
+    foreach ($name in 'license.txt','NOTICE.txt','LICENSE.md') {
+        $notice = Join-Path $path $name
+        if (Test-Path -LiteralPath $notice) {
+            $target = ($package.Replace('/','-')) + '-' + $name
+            Copy-Item -LiteralPath $notice -Destination (Join-Path $folder "notices\$target")
+        }
+    }
+}
 [IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path -LiteralPath $folder).Path, $zip, 'Optimal', $false)
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 "$hash  TingNote-win-x64.zip" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii

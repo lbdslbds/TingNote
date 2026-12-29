@@ -24,8 +24,10 @@ jobs:
           dotnet-version: 11.0.x
       - name: Check .NET SDK
         run: dotnet --version
+      - name: Compile integration tests as Native AOT
+        run: dotnet publish Tests/TingNote.Tests.csproj -c Release -r win-x64 -p:PublishAot=true -o artifacts/check
       - name: Verify storage, model download and real streaming recognition
-        run: dotnet run --project Tests/TingNote.Tests.csproj -c Release -- --asr
+        run: ./artifacts/check/TingNote.Tests.exe --asr
 
   portable:
     runs-on: windows-2025

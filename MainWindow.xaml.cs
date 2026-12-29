@@ -29,8 +29,8 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
         AppWindow.Closing += async (_, e) =>
         {
-            if (closing) { e.Cancel = true; return; }
             if (!Page.Busy) return;
+            if (closing) { e.Cancel = true; return; }
             e.Cancel = true;
             closing = true;
             await Page.ShutdownAsync();
