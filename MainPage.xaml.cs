@@ -58,6 +58,7 @@ public sealed partial class MainPage : Page
 
     private void Warn(string text, bool info = false)
     {
+        Banner.ActionButton = null;
         Banner.Message = text;
         Banner.Severity = info ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
         Banner.IsOpen = true;
@@ -119,6 +120,11 @@ public sealed partial class MainPage : Page
 
     private void ShowNote(Note? selected)
     {
+        if (Banner.ActionButton is not null && selected != current)
+        {
+            Banner.ActionButton = null;
+            Banner.IsOpen = false;
+        }
         ResetPlayer();
         current = selected;
         bool installed = HasModel;

@@ -14,7 +14,8 @@ namespace TingNote;
 public sealed partial class MainPage
 {
     private DataTransferManager? shares;
-    private (string Title, StorageFile Audio)? pendingShare;
+    private sealed record ShareRequest(Note Note, StorageFile Audio);
+    private ShareRequest? pendingShare;
 
     private void More_Click(object sender, RoutedEventArgs e)
     {
@@ -63,6 +64,7 @@ public sealed partial class MainPage
         }
 
         Command("共享", "\uE72D", "S", ShareAsync);
+        if (detail) Command("复制音频文件", "\uE8C8", "", CopyAudioAsync);
         Command("重命名", "\uE8AC", "F2", RenameAsync);
         var move = new MenuFlyoutSubItem { Text = "移至分组", Icon = new FontIcon { Glyph = "\uE8DE" } };
         foreach (string name in prefs.Groups.Prepend(""))
@@ -145,15 +147,54 @@ public sealed partial class MainPage
 
     private async Task ShareAsync(Note note)
     {
+        if (pendingShare is not null) return;
         var file = await StorageFile.GetFileFromPathAsync(library.Audio(note));
-        var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(App.Shell.AppWindow.Id);
-        if (shares is null)
+        if (pendingShare is not null || !notes.Contains(note) || !IsLoaded) return;
+        var request = pendingShare = new ShareRequest(note, file);
+        try
         {
-            shares = DataTransferManagerInterop.GetForWindow(hwnd);
-            shares.DataRequested += ProvideAudio;
+            var hwnd = Microsoft.UI.Win32Interop.GetWindowFromWindowId(App.Shell.AppWindow.Id);
+            if (shares is null)
+            {
+                shares = DataTransferManagerInterop.GetForWindow(hwnd);
+                shares.DataRequested += ProvideAudio;
+            }
+            DataTransferManagerInterop.ShowShareUIForWindow(hwnd);
+            // The shell can accept the call without ever requesting the file.
+            await Task.Delay(TimeSpan.FromSeconds(6));
         }
-        pendingShare = (note.Title, file);
-        DataTransferManagerInterop.ShowShareUIForWindow(hwnd);
+        catch (Exception)
+        {
+            if (ReferenceEquals(pendingShare, request)) pendingShare = null;
+            OfferFileCopy(note);
+            return;
+        }
+        if (ReferenceEquals(pendingShare, request))
+        {
+            pendingShare = null;
+            OfferFileCopy(note);
+        }
+    }
+
+    private void OfferFileCopy(Note note)
+    {
+        if (!IsLoaded || Busy || !notes.Contains(note)) return;
+        Warn($"Windows 共享未响应。可以复制「{note.Title}」的音频文件，再粘贴到目标应用。", true);
+        var copy = new Button { Content = "复制音频文件" };
+        copy.Click += async (_, _) => await Guard(() => CopyAudioAsync(note));
+        Banner.ActionButton = copy;
+    }
+
+    private async Task CopyAudioAsync(Note note)
+    {
+        var file = await StorageFile.GetFileFromPathAsync(library.Audio(note));
+        var data = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
+        data.SetStorageItems(new IStorageItem[] { file }, true);
+        var localOnly = new ClipboardContentOptions { IsAllowedInHistory = false, IsRoamable = false };
+        if (!Clipboard.SetContentWithOptions(data, localOnly))
+            throw new InvalidOperationException("无法复制音频文件，请稍后重试。");
+        Clipboard.Flush();
+        Warn($"已复制「{note.Title}」的音频文件。", true);
     }
 
     private void ProvideAudio(DataTransferManager sender, DataRequestedEventArgs args)
@@ -162,7 +203,7 @@ public sealed partial class MainPage
         try
         {
             var data = args.Request.Data;
-            data.Properties.Title = entry.Title;
+            data.Properties.Title = entry.Note.Title;
             data.SetStorageItems(new IStorageItem[] { entry.Audio }, true);
         }
         catch (Exception) { args.Request.FailWithDisplayText("无法共享，请检查录音文件。"); }
