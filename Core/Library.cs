@@ -8,6 +8,8 @@ namespace TingNote.Core;
 public sealed record Preferences
 {
     public List<string> Groups { get; init; } = [];
+    public Dictionary<string, uint> GroupColors { get; init; } = [];
+    public string MicrophoneId { get; init; } = "";
     public string ModelDirectory { get; init; } = "";
     public string Keywords { get; init; } = "";
     public bool Notify { get; init; } = true;
@@ -96,6 +98,37 @@ public sealed class Library
 
     public void Save(Preferences value) => Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(value, StorageJson.Default.Preferences));
     public void Save(Note note) => Write(Metadata(note), JsonSerializer.SerializeToUtf8Bytes(note, StorageJson.Default.Note));
+
+    public void Edit(Note note, string title, string group)
+    {
+        title = title.Trim();
+        if (title.Length == 0) throw new ArgumentException("录音标题不能为空。");
+        var old = (note.Title, note.Group);
+        (note.Title, note.Group) = (title, group);
+        try { Save(note); }
+        catch { (note.Title, note.Group) = old; throw; }
+    }
+
+    public void SaveGroups(Preferences next, IReadOnlyList<Note> notes)
+    {
+        var affected = notes.Where(n => n.Group.Length > 0 && !next.Groups.Contains(n.Group))
+            .Select(n => (Note: n, Group: n.Group)).ToArray();
+        try
+        {
+            foreach (var entry in affected) Edit(entry.Note, entry.Note.Title, "");
+            Save(next);
+        }
+        catch
+        {
+            foreach (var entry in affected)
+            {
+                if (entry.Note.Group.Length != 0) continue;
+                try { Edit(entry.Note, entry.Note.Title, entry.Group); }
+                catch (Exception) { /* Mirror the last successful write if the disk remains unavailable. */ }
+            }
+            throw;
+        }
+    }
 
     private static void Write(string file, byte[] data)
     {

@@ -13,7 +13,7 @@
     </Page.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="Sidebar" Width="286" />
+            <ColumnDefinition x:Name="Sidebar" Width="310" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
         <VisualStateManager.VisualStateGroups>
@@ -21,7 +21,7 @@
                 <VisualState x:Name="Compact">
                     <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0" /></VisualState.StateTriggers>
                     <VisualState.Setters>
-                        <Setter Target="Sidebar.Width" Value="234" />
+                        <Setter Target="Sidebar.Width" Value="254" />
                         <Setter Target="Paper.Padding" Value="18,16,18,16" />
                     </VisualState.Setters>
                 </VisualState>
@@ -45,28 +45,66 @@
                     <TextBlock Text="新建录音" FontWeight="SemiBold" />
                 </StackPanel>
             </Button>
-            <Grid Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="6">
+            <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="3">
                 <ComboBox x:Name="Groups" HorizontalAlignment="Stretch" AutomationProperties.Name="按分组筛选"
-                          SelectionChanged="Groups_Changed" />
+                          SelectionChanged="Groups_Changed">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="local:GroupItem">
+                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="9">
+                                <Ellipse Width="9" Height="9" Fill="{x:Bind Color}" Visibility="{x:Bind Dot}" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
                 <Button x:Name="AddGroup" Grid.Column="1" ToolTipService.ToolTip="新建分组" Click="AddGroup_Click"
-                        AutomationProperties.Name="新建分组" Style="{StaticResource SubtleButtonStyle}">
-                    <FontIcon Glyph="&#xE8F4;" FontSize="16" />
+                        AutomationProperties.Name="新建分组" Style="{StaticResource SubtleButtonStyle}" Width="32" Padding="0">
+                    <FontIcon Glyph="&#xE710;" FontSize="16" />
+                </Button>
+                <Button x:Name="ManageGroups" Grid.Column="2" ToolTipService.ToolTip="管理分组" Click="ManageGroups_Click"
+                        AutomationProperties.Name="管理分组" Style="{StaticResource SubtleButtonStyle}" Width="32" Padding="0">
+                    <FontIcon Glyph="&#xE8B7;" FontSize="16" />
                 </Button>
             </Grid>
             <TextBox x:Name="Search" Grid.Row="3" PlaceholderText="搜索标题或转写" AutomationProperties.Name="搜索录音"
                      TextChanged="Search_Changed" />
             <Grid Grid.Row="4">
-                <ListView x:Name="Notes" SelectionMode="Single" SelectionChanged="Notes_Changed" Margin="-6,0"
-                          AutomationProperties.Name="录音列表" ItemContainerStyle="{StaticResource StretchItem}">
+                <ListView x:Name="Notes" SelectionMode="Single" SelectionChanged="Notes_Changed"
+                          ContextRequested="Notes_ContextRequested" PreviewKeyDown="Notes_KeyDown" AutomationProperties.Name="录音列表">
+                    <ListView.Resources>
+                        <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+                    </ListView.Resources>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0,3,0,4" />
+                            <Setter Property="CornerRadius" Value="9" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="local:NoteItem">
-                            <StackPanel Spacing="5">
-                                <TextBlock Text="{x:Bind Name, Mode=OneTime}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="5">
-                                    <TextBlock Text="{x:Bind Date, Mode=OneTime}" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="1" Text="{x:Bind Length, Mode=OneTime}" Style="{StaticResource Hint}" />
-                                </Grid>
-                            </StackPanel>
+                            <Grid CornerRadius="9" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                  AutomationProperties.Name="{x:Bind Name}">
+                                <Border CornerRadius="9" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" />
+                                <Border CornerRadius="9" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" BorderThickness="1.5"
+                                        Visibility="{x:Bind Selection, Mode=OneWay}" />
+                                <Border Width="3" HorizontalAlignment="Left" CornerRadius="2" Background="{x:Bind Accent}" Margin="4,12,0,12" />
+                                <StackPanel Spacing="7" Margin="15,11,12,11">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                        <TextBlock Text="{x:Bind Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                   ToolTipService.ToolTip="{x:Bind Name}" />
+                                        <Border Grid.Column="1" MaxWidth="80" Padding="7,2" CornerRadius="5"
+                                                Background="{x:Bind Tint}" Visibility="{x:Bind HasGroup}">
+                                            <TextBlock Text="{x:Bind Group}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                                       ToolTipService.ToolTip="{x:Bind Group}" />
+                                        </Border>
+                                    </Grid>
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                        <TextBlock Text="{x:Bind Date}" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind Length, Mode=OneWay}" Style="{StaticResource Hint}" />
+                                    </Grid>
+                                </StackPanel>
+                            </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
@@ -75,6 +113,15 @@
             </Grid>
             <StackPanel Grid.Row="5" Spacing="8">
                 <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                <Button x:Name="MicrophoneButton" Click="Microphone_Click" HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch" Style="{StaticResource SubtleButtonStyle}" Padding="8,8"
+                        AutomationProperties.Name="切换麦克风">
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
+                        <FontIcon Glyph="&#xE720;" FontSize="17" />
+                        <TextBlock Grid.Column="1" x:Name="MicrophoneName" Text="系统默认麦克风" TextTrimming="CharacterEllipsis" />
+                        <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="12" />
+                    </Grid>
+                </Button>
                 <Button x:Name="Settings" Click="Settings_Click" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Stretch" Style="{StaticResource SubtleButtonStyle}" Padding="8,10">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">
@@ -119,16 +166,9 @@
                                 ToolTipService.ToolTip="重命名或移动" Style="{StaticResource SubtleButtonStyle}">
                             <FontIcon Glyph="&#xE70F;" FontSize="16" />
                         </Button>
-                        <Button Grid.Column="2" x:Name="More" AutomationProperties.Name="更多操作" ToolTipService.ToolTip="更多操作"
+                        <Button Grid.Column="2" x:Name="More" Click="More_Click" AutomationProperties.Name="更多操作" ToolTipService.ToolTip="更多操作"
                                 Style="{StaticResource SubtleButtonStyle}">
                             <FontIcon Glyph="&#xE712;" FontSize="17" />
-                            <Button.Flyout>
-                                <MenuFlyout>
-                                    <MenuFlyoutItem Text="重新转写" Click="Transcribe_Click" Icon="Microphone" />
-                                    <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Text="删除录音" Click="Delete_Click" Icon="Delete" />
-                                </MenuFlyout>
-                            </Button.Flyout>
                         </Button>
                     </Grid>
                     <Grid Grid.Row="1" Margin="-10,14,0,0" ColumnDefinitions="*,Auto" BorderThickness="0,0,0,1"
@@ -189,14 +229,20 @@
                     </Grid>
                     <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Padding="0,14,0,0">
                         <Grid>
-                            <Grid x:Name="Live" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="14" Visibility="Collapsed">
-                                <Ellipse Width="10" Height="10" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
+                            <Grid x:Name="Live" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="12" Visibility="Collapsed">
+                                <Ellipse x:Name="RecordingDot" Width="10" Height="10" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
                                 <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
                                     <TextBlock x:Name="Elapsed" Text="00:00" FontSize="20" FontFamily="Consolas" />
                                     <TextBlock x:Name="LiveState" Style="{StaticResource Hint}" />
                                 </StackPanel>
                                 <ProgressBar x:Name="Meter" Grid.Column="2" VerticalAlignment="Center" AutomationProperties.Name="麦克风音量" />
-                                <Button x:Name="Stop" Grid.Column="3" Click="Stop_Click" Height="42" Padding="16,8" Style="{StaticResource AccentButtonStyle}">
+                                <Button x:Name="Pause" Grid.Column="3" Click="Pause_Click" Height="42" Padding="14,8" AutomationProperties.Name="暂停录音">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <FontIcon x:Name="PauseIcon" Glyph="&#xE769;" FontSize="14" />
+                                        <TextBlock x:Name="PauseLabel" Text="暂停" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="Stop" Grid.Column="4" Click="Stop_Click" Height="42" Padding="16,8" Style="{StaticResource AccentButtonStyle}">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <FontIcon Glyph="&#xE71A;" FontSize="13" />
                                         <TextBlock Text="结束录音" />

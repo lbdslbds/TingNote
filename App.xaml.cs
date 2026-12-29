@@ -5,6 +5,9 @@ namespace TingNote;
 public partial class App : Application
 {
     internal static MainWindow Shell { get; private set; } = null!;
+    // A separate local data folder lets UI tests exercise a disposable library.
+    internal static string? DataPath { get; } = Environment.GetEnvironmentVariable("TINGNOTE_DATA_DIR") is { Length: > 2 } path &&
+        Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\") ? path : null;
     private Mutex? instance;
 
     public App()
@@ -18,7 +21,7 @@ public partial class App : Application
     {
         try
         {
-            var folder = Directory.CreateDirectory(Path.Combine(
+            var folder = Directory.CreateDirectory(DataPath ?? Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TingNote"));
             File.WriteAllText(Path.Combine(folder.FullName, "last-error.log"),
                 $"{DateTimeOffset.Now:u} {error.GetType().Name} 0x{error.HResult:X8}\n{error.StackTrace}");
@@ -28,7 +31,9 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        instance = new Mutex(true, @"Local\TingNote-5064CB90-C62C-47EE-879B-D455E6CD6A83", out bool first);
+        var suffix = DataPath is null ? "" : "-" + Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(DataPath).ToUpperInvariant())));
+        instance = new Mutex(true, @"Local\TingNote-5064CB90-C62C-47EE-879B-D455E6CD6A83" + suffix, out bool first);
         if (!first)
         {
             foreach (var item in System.Diagnostics.Process.GetProcessesByName("TingNote"))

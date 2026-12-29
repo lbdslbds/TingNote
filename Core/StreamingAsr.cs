@@ -13,7 +13,7 @@ public sealed class StreamingAsr : IDisposable
     public const int Rate = 16000;
     private nint recognizer, stream;
     private readonly Action<Recognition> deliver;
-    private long samples;
+    private long samples, streamStart;
     private bool finished;
 
     public StreamingAsr(string directory, Action<Recognition> deliver)
@@ -66,6 +66,18 @@ public sealed class StreamingAsr : IDisposable
         }
     }
 
+    // Finalize the sentence without adding silence to the recording or reloading the model.
+    public void Break()
+    {
+        if (samples == streamStart) return;
+        Finish();
+        SherpaOnnxDestroyOnlineStream(stream);
+        stream = SherpaOnnxCreateOnlineStream(recognizer);
+        if (stream == 0) throw new InvalidOperationException("无法继续转写。");
+        streamStart = samples;
+        finished = false;
+    }
+
     public void Finish()
     {
         if (stream == 0 || finished) return;
@@ -110,7 +122,8 @@ public sealed class StreamingAsr : IDisposable
             var logp = root.GetProperty("ys_probs");
             double? score = logp.GetArrayLength() == 0 ? null :
                 Math.Clamp(Math.Exp(logp.EnumerateArray().Average(x => x.GetDouble())), 0, 1);
-            return new(Math.Clamp(time, 0, (double)samples / Rate), text, score);
+            double offset = (double)streamStart / Rate;
+            return new(Math.Clamp(time + offset, offset, (double)samples / Rate), text, score);
         }
         finally { SherpaOnnxDestroyOnlineStreamResultJson(ptr); }
     }

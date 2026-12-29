@@ -21,7 +21,8 @@ public sealed partial class MainPage
         operation = new(TaskCreationOptions.RunContinuationsAsynchronously);
         cancellation = new();
         NewRecording.IsEnabled = Settings.IsEnabled = Groups.IsEnabled = Search.IsEnabled =
-            Notes.IsEnabled = AddGroup.IsEnabled = More.IsEnabled = Edit.IsEnabled = false;
+            Notes.IsEnabled = AddGroup.IsEnabled = ManageGroups.IsEnabled = More.IsEnabled = Edit.IsEnabled = false;
+        MicrophoneButton.IsEnabled = capture is not null;
         Banner.IsOpen = false;
         Work.Visibility = Visible(task is not null);
         WorkLabel.Text = task ?? "";
@@ -36,7 +37,8 @@ public sealed partial class MainPage
         operation?.TrySetResult();
         operation = null;
         NewRecording.IsEnabled = Settings.IsEnabled = Groups.IsEnabled = Search.IsEnabled =
-            Notes.IsEnabled = AddGroup.IsEnabled = More.IsEnabled = Edit.IsEnabled = true;
+            Notes.IsEnabled = AddGroup.IsEnabled = ManageGroups.IsEnabled = More.IsEnabled = Edit.IsEnabled = true;
+        MicrophoneButton.IsEnabled = true;
         Work.Visibility = Visibility.Collapsed;
         UpdatePanels();
     }
@@ -50,7 +52,8 @@ public sealed partial class MainPage
         var queue = DispatcherQueue;
         try
         {
-            var session = capture = new Capture(path, message => queue.TryEnqueue(() => Warn(message)));
+            var session = capture = new Capture(path, message => queue.TryEnqueue(() => Warn(message)),
+                Microphones.Open(prefs.MicrophoneId));
             detector = new Events(prefs);
             nextReview = DateTimeOffset.MinValue;
             bool withModel = HasModel;
@@ -65,7 +68,7 @@ public sealed partial class MainPage
             current = note;
             Begin();
             RefreshList(note);
-            LiveState.Text = withModel ? "实时转写" : "仅录音";
+            UpdateRecordingControls();
             Elapsed.Text = "00:00";
             Stop.IsEnabled = true;
             SaveRecording(note);
@@ -82,7 +85,7 @@ public sealed partial class MainPage
                 try { library.Delete(note); notes.Remove(note); } catch (IOException) { }
             }
             RefreshList();
-            Warn("无法继续录音，请检查默认麦克风、Windows 麦克风权限和存储空间。" + ex.Message);
+            Warn("无法继续录音，请检查所选麦克风、Windows 麦克风权限和存储空间。" + ex.Message);
         }
     }
 
@@ -163,13 +166,44 @@ public sealed partial class MainPage
         catch (Exception ex) { return "无法发送 Windows 通知。" + ex.Message; }
     }
 
+    private void UpdateRecordingControls()
+    {
+        bool paused = capture?.Paused == true;
+        Pause.IsEnabled = !stopping;
+        PauseIcon.Glyph = paused ? "\uE768" : "\uE769";
+        PauseLabel.Text = paused ? "继续" : "暂停";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Pause, PauseLabel.Text + "录音");
+        LiveState.Text = paused ? "已暂停" : HasModel ? "实时转写" : "仅录音";
+        RecordingDot.Opacity = paused ? .35 : 1;
+        Meter.Value = 0;
+        UpdatePanels();
+    }
+
+    private void Pause_Click(object sender, RoutedEventArgs e)
+    {
+        if (stopping || capture is not { } session) return;
+        try
+        {
+            if (session.Paused) session.Resume(Microphones.Open(prefs.MicrophoneId));
+            else session.Pause();
+            if (current is { } note)
+            {
+                note.Seconds = session.Seconds;
+                SaveRecording(note);
+            }
+        }
+        catch (Exception ex) { Warn("未能更改录音状态。" + ex.Message); }
+        UpdateRecordingControls();
+        RefreshLiveLabel();
+    }
+
     private async void Stop_Click(object sender, RoutedEventArgs e) => await StopRecording();
 
     private async Task StopRecording()
     {
         if (stopping || capture is not { } session || current is not { } note) return;
         stopping = true;
-        Stop.IsEnabled = false;
+        Stop.IsEnabled = Pause.IsEnabled = MicrophoneButton.IsEnabled = false;
         LiveState.Text = "保存中…";
         cancellation?.Cancel();
         try
@@ -263,6 +297,7 @@ public sealed partial class MainPage
     public void Release()
     {
         clock.Stop();
+        if (shares is not null) shares.DataRequested -= ProvideAudio;
         player?.Dispose();
         capture?.Dispose();
         if (registered) try { AppNotificationManager.Default.Unregister(); } catch (Exception) { }

@@ -6,9 +6,18 @@
     <Window.SystemBackdrop><MicaBackdrop /></Window.SystemBackdrop>
     <Grid RowDefinitions="Auto,*">
         <TitleBar x:Name="Bar" Title="听记" Subtitle="TingNote">
-            <TitleBar.IconSource>
-                <ImageIconSource ImageSource="Assets/AppIcon.ico" />
-            </TitleBar.IconSource>
+            <TitleBar.LeftHeader>
+                <Border Width="20" Height="20" CornerRadius="5" Margin="14,0,0,0">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0.1,0" EndPoint="0.9,1">
+                            <GradientStop Color="#199DD0" />
+                            <GradientStop Offset="1" Color="#3937B8" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                    <Path Stroke="White" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          Data="M4,8 V12 M7,5 V15 M10,7 V13 M13,4 V16 M16,8 V12" />
+                </Border>
+            </TitleBar.LeftHeader>
         </TitleBar>
         <local:MainPage x:Name="Page" Grid.Row="1" />
     </Grid>

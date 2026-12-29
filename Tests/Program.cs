@@ -19,8 +19,60 @@ try
     library.Save(note);
     File.WriteAllText(Path.Combine(library.Recordings, "broken.json"), "{");
     Check(library.LoadNotes().Single().Transcript() == "[01:01] Hello 世界" && library.Skipped == 1, "分组与转写持久化、损坏文件隔离");
+    var grouped = GroupTags.Add(GroupTags.Normalize(prefs, [note]), "会议");
+    Check(grouped.GroupColors.Values.Distinct().Count() == 2, "为旧分组和新分组分配不同颜色");
+    var oldColor = grouped.GroupColors["课程"];
+    GroupTags.Choose(grouped.GroupColors, "课程", grouped.GroupColors["会议"]);
+    Check(grouped.GroupColors["会议"] == oldColor && grouped.GroupColors["课程"] != oldColor, "选择已占用的颜色会交换两个分组的标签色");
+    GroupTags.Choose(grouped.GroupColors, "课程", 0x008BAE);
+    grouped = grouped with { MicrophoneId = "test-endpoint" };
+    library.Save(grouped);
+    Check(library.LoadPreferences() is { MicrophoneId: "test-endpoint" } saved &&
+        saved.GroupColors["课程"] == 0x008BAE, "分组颜色和麦克风选择持久化");
+    var wav = library.Audio(note);
+    File.WriteAllBytes(wav, [1, 2, 3]);
+    library.Edit(note, "  星期一  ", "会议");
+    Check(library.LoadNotes().Single() is { Title: "星期一", Group: "会议" }, "录音重命名和移组");
+    var kept = GroupTags.Normalize(grouped with { Groups = ["课程"] }, []);
+    library.SaveGroups(kept, [note]);
+    Check(library.LoadPreferences().GroupColors.Count == 1 &&
+        library.LoadNotes().Single() is { Group: "", Segments.Count: 1 } && File.ReadAllBytes(wav).Length == 3,
+        "删除分组保留录音与转写");
     library.Delete(note);
-    Check(library.LoadNotes().Count == 0, "删除录音");
+    Check(library.LoadNotes().Count == 0 && !File.Exists(wav), "删除录音");
+
+    var first = new TestInput();
+    var second = new TestInput();
+    var third = new TestInput();
+    List<string> issues = [];
+    using (var session = new Capture(wav, issues.Add, first))
+    {
+        session.Start(null, _ => { });
+        first.Feed(1);
+        session.Pause();
+        first.Feed(2);
+        first.StopRecording();
+        Check(first.Disposed && session.Paused && session.Seconds == 0.1 && session.Level == 0 &&
+            !session.Completion.IsCompleted, "暂停后释放设备并忽略迟到的音频和停止事件");
+        try { session.Resume(new TestInput(true)); } catch (IOException) { }
+        Check(session.Paused, "恢复失败保持暂停");
+        session.Resume(second);
+        second.Feed(3);
+        try { session.Switch(new TestInput(true)); } catch (IOException) { }
+        second.Feed(4);
+        Check(!second.Disposed && session.Seconds == .3, "切换失败原麦克风继续工作");
+        session.Switch(third);
+        second.Feed(5);
+        third.Feed(6);
+        session.Pause();
+        await session.StopAsync();
+        Check(second.Disposed && third.Disposed && session.Completion.IsCompleted &&
+            session.Seconds == .4 && issues.Count == 0, "多次换麦后暂停并直接结束");
+        using var read = new WaveFileReader(wav);
+        byte[] pcm = new byte[12800];
+        Check(read.Length == pcm.Length && read.Read(pcm, 0, pcm.Length) == pcm.Length &&
+            pcm[0] == 1 && pcm[3200] == 3 && pcm[6400] == 4 && pcm[9600] == 6, "WAV 同一文件内无暂停静音和重复音频");
+    }
 
     var settings = prefs with { Review = true, Keywords = "小明,Alex" };
     var detector = new Events(settings);
@@ -91,6 +143,17 @@ try
             string received = string.Join(" ", streamed.Where(x => x.Final).Select(x => x.Sentence.Text));
             Check(received == (installed ? text : ""), installed ? "实时录音尾句与离线转写一致" : "无模型时仅录音");
         }
+        List<Recognition> joined = [];
+        using var resumed = new Capture(library.Audio(new Note()), issues.Add, new SampleInput(sample));
+        resumed.Start(folder, joined.Add);
+        double boundary = resumed.Seconds;
+        resumed.Pause();
+        resumed.Resume(new SampleInput(sample));
+        await resumed.StopAsync();
+        string Join(bool after) => string.Join(" ", joined.Where(x => x.Final && (x.Sentence.Time >= boundary) == after)
+            .Select(x => x.Sentence.Text));
+        Check(issues.Count == 0 && Join(false) == text && Join(true) == text && resumed.Seconds == 2 * boundary,
+            "暂停前后转写完整，第二段时间戳从实际录音位置继续");
     }
 }
 finally { Directory.Delete(root, true); }
@@ -107,6 +170,18 @@ sealed class FakeHandler : HttpMessageHandler
             : """{"choices":[{"message":{"content":"课程摘要"}}]}""";
         return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(result) };
     }
+}
+
+sealed class TestInput(bool fail = false) : IWaveIn
+{
+    public WaveFormat WaveFormat { get; set; } = new(16000, 16, 1);
+    public event EventHandler<WaveInEventArgs>? DataAvailable;
+    public event EventHandler<StoppedEventArgs>? RecordingStopped;
+    public bool Disposed { get; private set; }
+    public void StartRecording() { if (fail) throw new IOException("Device unavailable"); }
+    public void Feed(byte value) => DataAvailable?.Invoke(this, new WaveInEventArgs(Enumerable.Repeat(value, 3200).ToArray(), 3200));
+    public void StopRecording() => RecordingStopped?.Invoke(this, new StoppedEventArgs());
+    public void Dispose() => Disposed = true;
 }
 
 sealed class SampleInput(string sample) : IWaveIn
