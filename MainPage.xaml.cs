@@ -205,6 +205,7 @@ public sealed partial class MainPage : Page
     {
         if (Busy) return;
         var box = new TextBox { Header = "分组名称", MaxLength = 36, PlaceholderText = "例如 线性代数" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(box, "NewGroupName");
         if (await Dialog("新建分组", box, "创建").ShowAsync() != ContentDialogResult.Primary) return;
         var next = GroupTags.Add(prefs, box.Text);
         library.Save(next);

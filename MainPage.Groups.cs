@@ -44,6 +44,7 @@ public sealed partial class MainPage
                 var dot = new Ellipse { Width = 19, Height = 19, Fill = GroupItem.Brush(colors[name]) };
                 var change = new Button { Content = dot, Width = 38, Height = 38, Padding = new(0), IsEnabled = !undo };
                 AutomationProperties.SetName(change, $"更改{name}的颜色");
+                AutomationProperties.SetAutomationId(change, $"ChangeColor_{rows.Children.Count}");
                 ToolTipService.SetToolTip(change, "更改标签颜色");
                 change.Click += (_, _) => ShowPalette(change, name, colors, Redraw);
                 var labels = new StackPanel
@@ -62,6 +63,7 @@ public sealed partial class MainPage
                     Content = undo ? "撤销" : new FontIcon { Glyph = "\uE74D", FontSize = 16 }
                 };
                 AutomationProperties.SetName(remove, (undo ? "撤销删除" : "删除分组") + name);
+                AutomationProperties.SetAutomationId(remove, $"RemoveGroup_{rows.Children.Count}");
                 ToolTipService.SetToolTip(remove, undo ? "撤销删除" : "删除分组");
                 remove.Click += (_, _) =>
                 {
@@ -112,6 +114,7 @@ public sealed partial class MainPage
                 var owner = colors.FirstOrDefault(x => x.Value == color).Key;
                 var tip = owner is null || owner == name ? label : $"{label} · 与「{owner}」交换";
                 AutomationProperties.SetName(button, label);
+                AutomationProperties.SetAutomationId(button, $"Color_{color:X6}");
                 ToolTipService.SetToolTip(button, tip);
                 button.Click += (_, _) =>
                 {

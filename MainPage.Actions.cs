@@ -125,6 +125,7 @@ public sealed partial class MainPage
     private async Task RenameAsync(Note note)
     {
         var box = new TextBox { Header = "录音标题", Text = note.Title, MaxLength = 120 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(box, "RenameTitle");
         var dialog = Dialog("重命名", box, "保存");
         dialog.DefaultButton = ContentDialogButton.Primary;
         box.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(box.Text);

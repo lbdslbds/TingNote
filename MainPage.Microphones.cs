@@ -25,7 +25,7 @@ public sealed partial class MainPage
             try
             {
                 // WinMM's product name has a 31-character limit. Resolve the full Windows display name.
-                defaultId = MediaDevice.GetDefaultAudioCaptureId(MediaDeviceRole.Default);
+                defaultId = MediaDevice.GetDefaultAudioCaptureId(AudioDeviceRole.Default) ?? "";
                 var endpoints = await DeviceInformation.FindAllAsync(DeviceClass.AudioCapture);
                 for (int i = 0; i < devices.Count; i++)
                 {
