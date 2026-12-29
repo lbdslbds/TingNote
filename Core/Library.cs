@@ -1,0 +1,115 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace TingNote.Core;
+
+public sealed record Preferences
+{
+    public List<string> Groups { get; init; } = [];
+    public string Keywords { get; init; } = "";
+    public bool Notify { get; init; } = true;
+    public bool Review { get; init; }
+    public string Endpoint { get; init; } = "https://api.deepseek.com";
+    public string Model { get; init; } = "deepseek-flash";
+    public string ProtectedKey { get; init; } = "";
+    public int Threshold { get; init; } = 75;
+
+    public Preferences WithKey(string key) => this with
+    {
+        ProtectedKey = string.IsNullOrWhiteSpace(key) ? "" : Convert.ToBase64String(
+            ProtectedData.Protect(Encoding.UTF8.GetBytes(key.Trim()), null, DataProtectionScope.CurrentUser))
+    };
+
+    public string GetKey()
+    {
+        if (ProtectedKey.Length == 0) return "";
+        try
+        {
+            return Encoding.UTF8.GetString(ProtectedData.Unprotect(
+                Convert.FromBase64String(ProtectedKey), null, DataProtectionScope.CurrentUser));
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException) { return ""; }
+    }
+}
+
+public sealed record Segment(double Time, string Text, double? Confidence);
+public sealed record Alert(double Time, string Label, bool Reviewed);
+public sealed class Note
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public DateTimeOffset Started { get; init; } = DateTimeOffset.Now;
+    public string Title { get; set; } = DateTime.Now.ToString("M月d日 HH:mm") + " 的录音";
+    public string Group { get; set; } = "";
+    public double Seconds { get; set; }
+    public List<Segment> Segments { get; set; } = [];
+    public List<Alert> Alerts { get; set; } = [];
+    public string Summary { get; set; } = "";
+
+    public string Transcript() => string.Join(Environment.NewLine, Segments.Select(x => $"[{Clock(x.Time)}] {x.Text}"));
+    public static string Clock(double seconds) => TimeSpan.FromSeconds(seconds).ToString(seconds >= 3600 ? @"hh\:mm\:ss" : @"mm\:ss");
+}
+
+[JsonSerializable(typeof(Preferences))]
+[JsonSerializable(typeof(Note))]
+internal partial class StorageJson : JsonSerializerContext;
+
+public sealed class Library
+{
+    public string Root { get; }
+    public string Models => Path.Combine(Root, "Models");
+    public string Recordings => Path.Combine(Root, "Recordings");
+    public string Audio(Note note) => Path.Combine(Recordings, $"{note.Id:N}.wav");
+    private string SettingsFile => Path.Combine(Root, "settings.json");
+    private string Metadata(Note note) => Path.ChangeExtension(Audio(note), ".json");
+    public int Skipped { get; private set; }
+
+    public Library(string? root = null)
+    {
+        Root = root ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TingNote");
+        Directory.CreateDirectory(Recordings);
+    }
+
+    public Preferences LoadPreferences() => File.Exists(SettingsFile)
+        ? JsonSerializer.Deserialize(File.ReadAllBytes(SettingsFile), StorageJson.Default.Preferences) ?? new()
+        : new();
+
+    public List<Note> LoadNotes()
+    {
+        List<Note> notes = [];
+        Skipped = 0;
+        foreach (var path in Directory.EnumerateFiles(Recordings, "*.json"))
+        {
+            try
+            {
+                var note = JsonSerializer.Deserialize(File.ReadAllBytes(path), StorageJson.Default.Note);
+                if (note is not null && string.Equals(Metadata(note), path, StringComparison.OrdinalIgnoreCase))
+                    notes.Add(note);
+                else Skipped++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { Skipped++; }
+        }
+        return notes.OrderByDescending(n => n.Started).ToList();
+    }
+
+    public void Save(Preferences value) => Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(value, StorageJson.Default.Preferences));
+    public void Save(Note note) => Write(Metadata(note), JsonSerializer.SerializeToUtf8Bytes(note, StorageJson.Default.Note));
+
+    private static void Write(string file, byte[] data)
+    {
+        string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(tmp, data);
+            File.Move(tmp, file, overwrite: true);
+        }
+        finally { File.Delete(tmp); }
+    }
+
+    public void Delete(Note note)
+    {
+        File.Delete(Audio(note));
+        File.Delete(Metadata(note));
+    }
+}

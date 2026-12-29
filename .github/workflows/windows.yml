@@ -1,0 +1,28 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: 11.0.x
+      - name: Check .NET SDK
+        run: dotnet --version
+      - name: Verify storage, model download and real streaming recognition
+        run: dotnet run --project Tests/TingNote.Tests.csproj -c Release -- --asr

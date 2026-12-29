@@ -1,0 +1,184 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using NAudio.Wave;
+using static TingNote.Core.Sherpa;
+
+namespace TingNote.Core;
+
+public sealed record Recognition(Segment Sentence, bool Final);
+
+// Native handles belong to a single decoding worker. Never call from the audio callback.
+public sealed class StreamingAsr : IDisposable
+{
+    public const int Rate = 16000;
+    private nint recognizer, stream;
+    private readonly Action<Recognition> deliver;
+    private long samples;
+    private bool finished;
+
+    public StreamingAsr(string directory, Action<Recognition> deliver)
+    {
+        ModelStore.Verify(directory);
+        this.deliver = deliver;
+        var strings = new List<nint>();
+        nint Str(string text)
+        {
+            var ptr = Marshal.StringToCoTaskMemUTF8(text);
+            strings.Add(ptr);
+            return ptr;
+        }
+
+        try
+        {
+            var config = new Config
+            {
+                SampleRate = Rate, Features = 80,
+                Encoder = Str(Path.Combine(directory, "encoder.int8.onnx")),
+                Decoder = Str(Path.Combine(directory, "decoder.onnx")),
+                Joiner = Str(Path.Combine(directory, "joiner.int8.onnx")),
+                Tokens = Str(Path.Combine(directory, "tokens.txt")),
+                Provider = Str("cpu"), Threads = 1,
+                Method = Str("greedy_search"), Endpoint = 1,
+                Silence = 2, AfterSpeech = 0.8f, MaxUtterance = 24
+            };
+            recognizer = SherpaOnnxCreateOnlineRecognizer(in config);
+            if (recognizer == 0) throw new InvalidOperationException("X-ASR 初始化失败，请检查模型文件。");
+            stream = SherpaOnnxCreateOnlineStream(recognizer);
+            if (stream == 0) throw new InvalidOperationException("无法创建转写流。");
+        }
+        catch { Dispose(); throw; }
+        finally { foreach (var ptr in strings) Marshal.FreeCoTaskMem(ptr); }
+    }
+
+    public void Accept(ReadOnlySpan<byte> pcm)
+    {
+        ObjectDisposedException.ThrowIf(stream == 0 || finished, this);
+        var input = MemoryMarshal.Cast<byte, short>(pcm);
+        samples += input.Length;
+        Span<float> floats = stackalloc float[1280];
+        while (!input.IsEmpty)
+        {
+            int count = Math.Min(floats.Length, input.Length);
+            for (int i = 0; i < count; ++i) floats[i] = input[i] / 32768f;
+            Send(floats[..count]);
+            Decode();
+            input = input[count..];
+        }
+    }
+
+    public void Finish()
+    {
+        if (stream == 0 || finished) return;
+        finished = true;
+        Send(new float[Rate]);
+        SherpaOnnxOnlineStreamInputFinished(stream);
+        Decode();
+        var last = Read();
+        if (last.Text.Length > 0) deliver(new(last, true));
+    }
+
+    private unsafe void Send(ReadOnlySpan<float> data)
+    {
+        fixed (float* p = data) SherpaOnnxOnlineStreamAcceptWaveform(stream, Rate, p, data.Length);
+    }
+
+    private void Decode()
+    {
+        while (SherpaOnnxIsOnlineStreamReady(recognizer, stream) != 0)
+        {
+            SherpaOnnxDecodeOnlineStream(recognizer, stream);
+            var current = Read();
+            bool end = SherpaOnnxOnlineStreamIsEndpoint(recognizer, stream) != 0;
+            if (current.Text.Length > 0) deliver(new(current, end));
+            if (end) SherpaOnnxOnlineStreamReset(recognizer, stream);
+        }
+    }
+
+    private Segment Read()
+    {
+        var ptr = SherpaOnnxGetOnlineStreamResultAsJson(recognizer, stream);
+        if (ptr == 0) throw new InvalidDataException("X-ASR 未能返回结果。");
+        try
+        {
+            using var json = JsonDocument.Parse(Marshal.PtrToStringUTF8(ptr)!);
+            var root = json.RootElement;
+            var text = root.GetProperty("text").GetString()!.Trim();
+            var time = root.GetProperty("start_time").GetDouble();
+            var timestamps = root.GetProperty("timestamps");
+            if (timestamps.GetArrayLength() > 0) time += timestamps[0].GetDouble();
+            // greedy_search exports one log-softmax value per emitted token.
+            var logp = root.GetProperty("ys_probs");
+            double? score = logp.GetArrayLength() == 0 ? null :
+                Math.Clamp(Math.Exp(logp.EnumerateArray().Average(x => x.GetDouble())), 0, 1);
+            return new(Math.Clamp(time, 0, (double)samples / Rate), text, score);
+        }
+        finally { SherpaOnnxDestroyOnlineStreamResultJson(ptr); }
+    }
+
+    public static void Transcribe(string folder, string path, Action<Recognition> deliver, CancellationToken token)
+    {
+        using var reader = new WaveFileReader(path);
+        if (reader.WaveFormat is not { SampleRate: Rate, BitsPerSample: 16, Channels: 1, Encoding: WaveFormatEncoding.Pcm })
+            throw new InvalidDataException("需要 16 kHz 单声道 16 位 PCM 录音。");
+        using var engine = new StreamingAsr(folder, deliver);
+        byte[] buffer = new byte[2560];
+        int n;
+        while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            engine.Accept(buffer.AsSpan(0, n));
+        }
+        engine.Finish();
+    }
+
+    public void Dispose()
+    {
+        if (stream != 0) SherpaOnnxDestroyOnlineStream(stream);
+        if (recognizer != 0) SherpaOnnxDestroyOnlineRecognizer(recognizer);
+        stream = recognizer = 0;
+    }
+}
+
+// Layout follows sherpa-onnx v2.0.4 c-api.h, win-x64. Keep unused slots for ABI alignment.
+internal static partial class Sherpa
+{
+    private const string Lib = "sherpa-onnx-c-api";
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Config
+    {
+        public int SampleRate, Features;
+        public nint Encoder, Decoder, Joiner, ParaEncoder, ParaDecoder, ZipCtc, Tokens;
+        public int Threads;
+        public nint Provider;
+        public int Debug;
+        public nint Type, Unit, Bpe, TokenBuffer;
+        public int TokenLength;
+        public nint Nemo, Tone, Kaldi;
+        public nint Method;
+        public int Paths, Endpoint;
+        public float Silence, AfterSpeech, MaxUtterance;
+        public nint Hotwords;
+        public float Bonus;
+        public nint Graph;
+        public int Active;
+        public nint Rules, Archives;
+        public float BlankPenalty;
+        public nint HotwordBuffer;
+        public int HotwordLength;
+        public nint Dictionary, Lexicon, Homophones;
+    }
+
+    [LibraryImport(Lib)] internal static partial nint SherpaOnnxCreateOnlineRecognizer(in Config config);
+    [LibraryImport(Lib)] internal static partial nint SherpaOnnxCreateOnlineStream(nint recognizer);
+    [LibraryImport(Lib)] internal static partial unsafe void SherpaOnnxOnlineStreamAcceptWaveform(nint stream, int rate, float* samples, int count);
+    [LibraryImport(Lib)] internal static partial int SherpaOnnxIsOnlineStreamReady(nint recognizer, nint stream);
+    [LibraryImport(Lib)] internal static partial void SherpaOnnxDecodeOnlineStream(nint recognizer, nint stream);
+    [LibraryImport(Lib)] internal static partial int SherpaOnnxOnlineStreamIsEndpoint(nint recognizer, nint stream);
+    [LibraryImport(Lib)] internal static partial void SherpaOnnxOnlineStreamInputFinished(nint stream);
+    [LibraryImport(Lib)] internal static partial void SherpaOnnxOnlineStreamReset(nint recognizer, nint stream);
+    [LibraryImport(Lib)] internal static partial nint SherpaOnnxGetOnlineStreamResultAsJson(nint recognizer, nint stream);
+    [LibraryImport(Lib)] internal static partial void SherpaOnnxDestroyOnlineStreamResultJson(nint ptr);
+    [LibraryImport(Lib)] internal static partial void SherpaOnnxDestroyOnlineStream(nint stream);
+    [LibraryImport(Lib)] internal static partial void SherpaOnnxDestroyOnlineRecognizer(nint recognizer);
+}
