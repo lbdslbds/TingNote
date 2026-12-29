@@ -21,6 +21,29 @@ try
     library.Delete(note);
     Check(library.LoadNotes().Count == 0, "删除录音");
 
+    var settings = prefs with { Review = true, Keywords = "小明,Alex" };
+    var detector = new Events(settings);
+    Recognition Line(string phrase, double score = .95, bool final = true) => new(new(0, phrase, score), final);
+    Check(!detector.Evaluate(Line("今天不用签到"), 0).Any(), "排除否定语句");
+    Check(!detector.Evaluate(Line("请大家签到", final: false), 1).Any(), "首次临时结果不提醒");
+    Check(detector.Evaluate(Line("请大家签到", final: false), 2).Single() is { Kind: Kind.CheckIn, Review: false }, "稳定结果及时提醒");
+    Check(!detector.Evaluate(Line("请大家签到"), 3).Any(), "同一句不重复提醒");
+    Check(!detector.Evaluate(Line("请大家签到"), 5).Any(), "冷却期内不重复");
+    Check(detector.Evaluate(Line("现在开始点名", .4), 20).Single() is { Kind: Kind.Roll, Review: true }, "低分交给 DeepSeek");
+    Check(detector.Evaluate(Line("Who can explain this?"), 21).Single().Kind == Kind.Question, "英文提问");
+    Check(detector.Evaluate(Line("小明同学", .3), 29).Single() is { Kind: Kind.Keyword, Review: false }, "关注词留在本地");
+    Check(detector.Evaluate(Line("今天的作业是第三题"), 30).Single().Kind == Kind.Homework, "中文作业");
+    Check(!new Events(prefs).Evaluate(Line("昨天的作业"), 0).Any(), "默认不调用外部服务");
+    using var http = new HttpClient(new FakeHandler());
+    var ai = new DeepSeek(settings, http);
+    Check(await ai.ConfirmAsync(Kind.Roll, "现在开始点名", default), "模拟复核协议");
+    Check(await ai.SummarizeAsync(note.Transcript(), default) == "课程摘要", "模拟摘要协议");
+    Check(await ai.SummarizeAsync(new string('语', 25000), default) == "课程摘要", "长录音分块和合并");
+    bool refused = false;
+    try { DeepSeek.Address("http://example.org/"); }
+    catch (ArgumentException) { refused = true; }
+    Check(refused, "拒绝向明文远程地址发送密钥");
+
     if (args.Contains("--asr"))
     {
         var models = new ModelStore(library.Models);
@@ -38,3 +61,17 @@ try
     }
 }
 finally { Directory.Delete(root, true); }
+
+sealed class FakeHandler : HttpMessageHandler
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        if (request.RequestUri?.AbsoluteUri != "https://api.deepseek.com/chat/completions" ||
+            request.Headers.Authorization?.Parameter != "offline-test-only") throw new InvalidOperationException();
+        var body = await request.Content!.ReadAsStringAsync(token);
+        var result = body.Contains("response_format")
+            ? """{"choices":[{"message":{"content":"{\"trigger\":true}"}}]}"""
+            : """{"choices":[{"message":{"content":"课程摘要"}}]}""";
+        return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(result) };
+    }
+}

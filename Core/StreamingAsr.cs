@@ -171,7 +171,7 @@ internal static partial class Sherpa
 
     [LibraryImport(Lib)] internal static partial nint SherpaOnnxCreateOnlineRecognizer(in Config config);
     [LibraryImport(Lib)] internal static partial nint SherpaOnnxCreateOnlineStream(nint recognizer);
-    [LibraryImport(Lib)] internal static partial unsafe void SherpaOnnxOnlineStreamAcceptWaveform(nint stream, int rate, float* samples, int count);
+    [LibraryImport(Lib)] internal static unsafe partial void SherpaOnnxOnlineStreamAcceptWaveform(nint stream, int rate, float* samples, int count);
     [LibraryImport(Lib)] internal static partial int SherpaOnnxIsOnlineStreamReady(nint recognizer, nint stream);
     [LibraryImport(Lib)] internal static partial void SherpaOnnxDecodeOnlineStream(nint recognizer, nint stream);
     [LibraryImport(Lib)] internal static partial int SherpaOnnxOnlineStreamIsEndpoint(nint recognizer, nint stream);
