@@ -8,6 +8,7 @@ namespace TingNote.Core;
 public sealed record Preferences
 {
     public List<string> Groups { get; init; } = [];
+    public string ModelDirectory { get; init; } = "";
     public string Keywords { get; init; } = "";
     public bool Notify { get; init; } = true;
     public bool Review { get; init; }

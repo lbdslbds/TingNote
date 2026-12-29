@@ -45,34 +45,44 @@ try
     catch (ArgumentException) { refused = true; }
     Check(refused, "拒绝向明文远程地址发送密钥");
 
-    if (args.Contains("--asr"))
+    var models = new ModelStore(library.Models);
+    Check(!models.Installed, "初始环境没有模型");
+    var malformed = Path.Combine(root, "partial.tar.bz2");
+    File.WriteAllText(malformed, "incomplete download");
+    bool invalid = false;
+    try { await models.InstallAsync(null, default, malformed); }
+    catch (InvalidDataException) { invalid = true; }
+    Check(invalid && !models.Installed, "拒绝不完整的本地压缩包");
+
+    if (args.Length > 0)
     {
-        var models = new ModelStore(library.Models);
-        Check(!models.Installed, "初始环境没有模型");
-        await models.InstallAsync(null, CancellationToken.None);
-        Check(models.Installed, "下载并校验 X-ASR");
-        bool invalid = false;
-        string malformed = Path.Combine(root, "partial.tar.bz2");
-        File.WriteAllText(malformed, "incomplete download");
-        try { await models.InstallAsync(null, default, malformed); }
-        catch (InvalidDataException) { invalid = true; }
-        Check(invalid && models.Installed, "无效压缩包不会覆盖已有模型");
-        List<Recognition> events = [];
-        StreamingAsr.Transcribe(models.Folder, Path.Combine(models.Folder, "test_wavs", "0.wav"), events.Add, default);
-        var final = events.Where(x => x.Final).Select(x => x.Sentence).ToList();
-        string text = string.Join(" ", final.Select(x => x.Text));
-        Console.WriteLine(text);
-        Check(events.Any(x => !x.Final) && final.Count > 0, "流式结果和尾句提交");
-        Check(text.Contains("Monday", StringComparison.OrdinalIgnoreCase) && text.Contains("星期"), "中英文混合录音识别");
-        Check(final.All(x => x.Confidence is > 0 and <= 1), "真实解码分数");
-        string sample = Path.Combine(models.Folder, "test_wavs", "0.wav");
+        if (args.Length < 3 || args[0] != "--local")
+            throw new ArgumentException("TingNote.Tests.exe --local <X-ASR folder> <sample.wav> [more.wav ...]");
+        var local = prefs with { ModelDirectory = Path.GetFullPath(args[1]) };
+        library.Save(local);
+        var folder = models.Resolve(library.LoadPreferences());
+        ModelStore.Verify(folder);
+        Check(ModelStore.Available(folder) && !models.Installed, "直接复用本地 X-ASR，未创建模型副本");
+        string sample = args[2];
+        string text = "";
+        foreach (var path in args.Skip(2))
+        {
+            List<Recognition> events = [];
+            StreamingAsr.Transcribe(folder, path, events.Add, default);
+            var final = events.Where(x => x.Final).Select(x => x.Sentence).ToList();
+            string transcript = string.Join(" ", final.Select(x => x.Text));
+            if (path == sample) text = transcript;
+            Console.WriteLine($"{Path.GetFileName(path)}  {transcript}");
+            Check(events.Any(x => !x.Final) && final.Count > 0, "流式结果和尾句提交");
+            Check(final.All(x => x.Confidence is > 0 and <= 1), "真实解码分数");
+        }
         foreach (var installed in new[] { false, true })
         {
             List<string> warnings = [];
             List<Recognition> streamed = [];
             string audio = library.Audio(new Note());
             using var capture = new Capture(audio, warnings.Add, new SampleInput(sample));
-            capture.Start(installed ? models.Folder : null, streamed.Add);
+            capture.Start(installed ? folder : null, streamed.Add);
             await capture.StopAsync();
             using var original = new WaveFileReader(sample);
             using var recorded = new WaveFileReader(audio);

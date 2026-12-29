@@ -53,8 +53,8 @@ public sealed partial class MainPage
             var session = capture = new Capture(path, message => queue.TryEnqueue(() => Warn(message)));
             detector = new Events(prefs);
             nextReview = DateTimeOffset.MinValue;
-            bool online = models.Installed;
-            session.Start(online ? models.Folder : null, result => queue.TryEnqueue(() =>
+            bool withModel = HasModel;
+            session.Start(withModel ? models.Resolve(prefs) : null, result => queue.TryEnqueue(() =>
             {
                 if (capture == session) Receive(note, result);
             }));
@@ -65,7 +65,7 @@ public sealed partial class MainPage
             current = note;
             Begin();
             RefreshList(note);
-            LiveState.Text = online ? "实时转写" : "仅录音";
+            LiveState.Text = withModel ? "实时转写" : "仅录音";
             Elapsed.Text = "00:00";
             Stop.IsEnabled = true;
             SaveRecording(note);
@@ -195,7 +195,7 @@ public sealed partial class MainPage
     private async void Transcribe_Click(object sender, RoutedEventArgs e) => await Guard(async () =>
     {
         if (Busy || current is not { } note) return;
-        if (!models.Installed) { OpenSettings(); return; }
+        if (!HasModel) { OpenSettings(); return; }
         if (note.Segments.Count > 0 && await Dialog("重新转写？",
             "成功后将替换原来的文字和提醒，并清空旧摘要。此操作只在本机运行。", "重新转写").ShowAsync() != ContentDialogResult.Primary) return;
         Begin("正在本机转写…");
@@ -206,7 +206,7 @@ public sealed partial class MainPage
             List<Alert> alerts = [];
             var events = new Events(prefs with { Review = false });
             var queue = DispatcherQueue;
-            await Task.Run(() => StreamingAsr.Transcribe(models.Folder, library.Audio(note), result =>
+            await Task.Run(() => StreamingAsr.Transcribe(models.Resolve(prefs), library.Audio(note), result =>
             {
                 if (!result.Final) return;
                 var part = result.Sentence;

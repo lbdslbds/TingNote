@@ -7,7 +7,7 @@
 ## 开始使用
 
 1. 在 Windows 10 2004 或更新的 x64 系统上完整解压 ZIP，双击 `TingNote.exe`。请保留同目录的运行库和资源文件。
-2. 点左下角的 **设置 → 下载模型**。首次下载约 134 MB，应用会验证 SHA-256 并解压。网络不稳定时也可以手动下载 [X-ASR 480 ms INT8 中英文标点版](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2)，再选 **从压缩包导入**。
+2. 已有模型时，点 **设置 → 选择本地模型目录**。选择 X-ASR 480 ms INT8 中英文标点版所在目录，需包含 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt`。应用校验后直接读取，不复制、不修改。没有模型时，可以在设置中手动下载约 134 MB，或导入[官方压缩包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2)。
 3. 选好分组，点击 **新建录音**，立即从 Windows 默认麦克风录音。没装模型也可以录，结束后再安装模型并点 **转写此录音**。
 4. 中间显示实时文本，分句后显示时间和低分提示。点 **结束录音** 等待尾句保存。录音可回放、搜索、重命名、移组、复制文字或重新转写。
 5. **设置** 可填写姓名与关注词，打开或测试 Windows 通知。提醒包括签到、点名、提问、作业和关注词。录音中的 **提醒** 页保留事件记录。重新转写仅在本机计算，成功后替换旧文字和事件并清空摘要。
@@ -22,6 +22,8 @@
 
 ## 云端构建
 
-[GitHub Actions](https://github.com/lbdslbds/TingNote/actions) 在 Windows 上用 .NET 11 稳定版 SDK 运行核心测试、实际下载并验证官方模型、识别中英文样例，并独立发布自包含的 win-x64 Native AOT 应用。打包脚本检查必需文件、拒绝携带模型或录音、生成 ZIP 和 SHA-256。工作流只需要仓库读取权限，不使用任何 DeepSeek 密钥。
+[GitHub Actions](https://github.com/lbdslbds/TingNote/actions) 在 Windows 上用 .NET 11 稳定版 SDK 以 Native AOT 编译测试工具和自包含的 win-x64 应用。云端只运行无模型测试，不下载模型、不使用真实密钥。打包脚本检查必需文件、拒绝携带模型或录音、生成 ZIP 和 SHA-256。
+
+要在本机验证识别和 WAV 录音，下载同一次构建的 `TingNote-local-tests` 测试工具，解压后运行 `TingNote.Tests.exe --local "模型目录" "中文样例.wav" "英文样例.wav"`。输入为 16 kHz 单声道 16 位 PCM WAV。测试直接读取本地文件，不上传音频或模型。
 
 详见 [构建流程](.github/workflows/windows.yml) 与 [第三方依赖](THIRD-PARTY-NOTICES.md)。

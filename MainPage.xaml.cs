@@ -28,6 +28,7 @@ public sealed partial class MainPage : Page
 {
     private readonly Library library = new();
     private readonly ModelStore models;
+    private bool HasModel => ModelStore.Available(models.Resolve(prefs));
     private Preferences prefs = new();
     private List<Note> notes = [];
     private Note? current;
@@ -126,14 +127,14 @@ public sealed partial class MainPage : Page
     {
         ResetPlayer();
         current = selected;
-        bool installed = models.Installed;
+        bool installed = HasModel;
         ModelState.Text = installed ? "X-ASR 已就绪" : "未安装模型";
         Welcome.Visibility = Visible(selected is null);
         Detail.Visibility = Visible(selected is not null);
-        WelcomeTitle.Text = installed ? "开始第一段录音" : "让录音同步变成文字";
+        WelcomeTitle.Text = installed ? "准备好录音了" : "让录音同步变成文字";
         WelcomeText.Text = installed ? "使用默认麦克风录制，中英文字幕会在这里实时显示。"
-            : "在设置中下载 X-ASR，即可离线识别中文和英文。也可以先录音，稍后再转写。";
-        Prepare.Content = installed ? "新建录音" : "前往设置下载模型";
+            : "在设置中选择本地 X-ASR 目录或下载模型。\n也可以先录音，稍后再转写。";
+        Prepare.Content = installed ? "新建录音" : "设置转写模型";
         Lines.Items.Clear();
         Alerts.Items.Clear();
         Partial.Text = "";
@@ -168,10 +169,11 @@ public sealed partial class MainPage : Page
         AlertPanel.Visibility = Visible(Tabs.SelectedItem == AlertTab);
         SummaryPanel.Visibility = Visible(Tabs.SelectedItem == SummaryTab);
         EmptyText.Visibility = Visible(!hasText && Partial.Text.Length == 0);
-        TextHint.Text = transcribing ? models.Installed ? "正在聆听，请对着麦克风说话…" : "正在仅录音。结束后可在设置中下载模型并补转写。"
-            : models.Installed ? "还没有转写文字" : "下载 X-ASR 后可以转写这段录音";
+        bool available = HasModel;
+        TextHint.Text = transcribing ? available ? "正在聆听，请对着麦克风说话…" : "正在仅录音。结束后可在设置中选择模型并补转写。"
+            : available ? "还没有转写文字" : "选择 X-ASR 模型后可以转写这段录音";
         ConvertAudio.Visibility = Visible(!Busy);
-        ConvertAudio.Content = models.Installed ? "转写此录音" : "前往设置下载模型";
+        ConvertAudio.Content = available ? "转写此录音" : "设置转写模型";
         AlertTab.Text = Alerts.Items.Count == 0 ? "提醒" : $"提醒 {Alerts.Items.Count}";
         AlertHint.Visibility = Visible(Alerts.Items.Count == 0);
         SummaryPrompt.Visibility = Visible(!hasSummary);
@@ -195,7 +197,7 @@ public sealed partial class MainPage : Page
 
     private void Prepare_Click(object sender, RoutedEventArgs e)
     {
-        if (!models.Installed) OpenSettings();
+        if (!HasModel) OpenSettings();
         else Start_Click(sender, e);
     }
 

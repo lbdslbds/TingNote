@@ -92,7 +92,7 @@
                 <InfoBar x:Name="Banner" Severity="Warning" Margin="0,0,0,12" />
                 <Grid x:Name="Welcome" Grid.Row="1" RowDefinitions="Auto,*,Auto">
                     <TextBlock Text="实时转写" Style="{StaticResource TitleTextBlockStyle}" />
-                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14" MaxWidth="430">
+                        <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="14" MaxWidth="430">
                         <Viewbox Width="278" Height="95" Margin="0,0,0,14">
                             <Path Stroke="{ThemeResource AccentTextFillColorPrimaryBrush}" StrokeThickness="5"
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round"

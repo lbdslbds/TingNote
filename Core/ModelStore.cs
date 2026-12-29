@@ -17,7 +17,15 @@ public sealed class ModelStore(string root)
         ["tokens.txt"] = (58806, "B818A60878B9AAE978CBB8AD594ACBD403D76D1AF2E31EF4197C84E2DBDBA27C")
     };
     public string Folder => Path.Combine(root, Name);
-    public bool Installed => Files.All(f => new FileInfo(Path.Combine(Folder, f.Key)) is { Exists: true } file && file.Length == f.Value.Length);
+    public bool Installed => Available(Folder);
+    public string Resolve(Preferences preferences) => string.IsNullOrWhiteSpace(preferences.ModelDirectory)
+        ? Folder : preferences.ModelDirectory;
+
+    public static bool Available(string folder)
+    {
+        if (!Path.IsPathFullyQualified(folder) || !Directory.Exists(folder)) return false;
+        return Files.All(f => new FileInfo(Path.Combine(folder, f.Key)) is { Exists: true } file && file.Length == f.Value.Length);
+    }
 
     public static void Verify(string folder)
     {

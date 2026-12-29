@@ -33,11 +33,52 @@ public sealed partial class SettingsDialog : ContentDialog
 
     private void ModelInfo()
     {
-        ModelHint.Text = store.Installed ? "已安装  ·  480 ms 流式识别  ·  INT8 标点版"
-            : "未安装  ·  从 GitHub 下载约 134 MB，安装后可离线使用。";
+        var path = store.Resolve(Value);
+        bool external = Value.ModelDirectory.Length > 0;
+        ModelHint.Text = ModelStore.Available(path)
+            ? "已就绪  ·  480 ms 流式识别  ·  INT8 标点版"
+            : external ? "所选目录不可用，请重新选择。" : "直接使用本地 480 ms INT8 标点版，或从 GitHub 下载约 134 MB。";
+        FolderLabel.Text = path;
+        FolderLabel.Visibility = external || store.Installed ? Visibility.Visible : Visibility.Collapsed;
+        UseDefault.Visibility = external ? Visibility.Visible : Visibility.Collapsed;
+        LocalFolder.IsEnabled = UseDefault.IsEnabled = true;
         Download.Content = store.Installed ? "重新下载" : "下载模型";
         Progress.Visibility = Visibility.Collapsed;
         Import.IsEnabled = IsPrimaryButtonEnabled = true;
+    }
+
+    private async void LocalFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(App.Shell.AppWindow.Id)
+                { Title = "选择包含 X-ASR 编码器、解码器、连接器和词表的文件夹" };
+            var result = await picker.PickSingleFolderAsync();
+            if (result is null) return;
+            string path = result.Path;
+            if (!ModelStore.Available(path))
+                throw new InvalidDataException("请选择包含 encoder.int8.onnx、decoder.onnx、joiner.int8.onnx 和 tokens.txt 的 X-ASR 480 ms 标点版目录。");
+            IsPrimaryButtonEnabled = Download.IsEnabled = Import.IsEnabled = LocalFolder.IsEnabled = UseDefault.IsEnabled = false;
+            await Task.Run(() => ModelStore.Verify(path));
+            SelectDirectory(path);
+        }
+        catch (Exception ex) { Message(ex.Message); }
+        finally { Download.IsEnabled = true; ModelInfo(); }
+    }
+
+    private void SelectDirectory(string path)
+    {
+        var next = Value with { ModelDirectory = path };
+        library.Save(next);
+        Value = next;
+        ModelInfo();
+        Message(path.Length == 0 ? "已切换到默认模型目录。" : "已直接使用本地模型，原文件保持不变。", true);
+    }
+
+    private void UseDefault_Click(object sender, RoutedEventArgs e)
+    {
+        try { SelectDirectory(""); }
+        catch (Exception ex) { Message(ex.Message); }
     }
 
     private void Message(string text, bool success = false)
@@ -68,7 +109,7 @@ public sealed partial class SettingsDialog : ContentDialog
     private async Task Install(string? archive)
     {
         Notice.IsOpen = false;
-        IsPrimaryButtonEnabled = Import.IsEnabled = false;
+        IsPrimaryButtonEnabled = Import.IsEnabled = LocalFolder.IsEnabled = UseDefault.IsEnabled = false;
         Download.Content = "取消安装";
         Progress.Value = 0;
         Progress.Visibility = Visibility.Visible;
@@ -84,6 +125,7 @@ public sealed partial class SettingsDialog : ContentDialog
         try
         {
             await store.InstallAsync(progress, cancel.Token, archive);
+            if (Value.ModelDirectory.Length > 0) SelectDirectory("");
             Message("模型已安装，关闭设置后即可实时转写。", true);
         }
         catch (OperationCanceledException) { Message(cancel.IsCancellationRequested ? "已取消安装。" : "下载超时，可重试或导入压缩包。"); }

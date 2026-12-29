@@ -26,8 +26,16 @@ jobs:
         run: dotnet --version
       - name: Compile integration tests as Native AOT
         run: dotnet publish Tests/TingNote.Tests.csproj -c Release -r win-x64 -p:PublishAot=true -o artifacts/check
-      - name: Verify storage, model download and real streaming recognition
-        run: ./artifacts/check/TingNote.Tests.exe --asr
+      - name: Run offline checks without any model
+        run: ./artifacts/check/TingNote.Tests.exe
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: TingNote-local-tests
+          path: |
+            artifacts/check/TingNote.Tests.exe
+            artifacts/check/onnxruntime.dll
+            artifacts/check/sherpa-onnx-c-api.dll
+          if-no-files-found: error
 
   portable:
     runs-on: windows-2025

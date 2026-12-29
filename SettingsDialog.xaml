@@ -14,6 +14,11 @@
                     <StackPanel Spacing="10">
                         <TextBlock Text="X-ASR  ·  中文 / English" FontWeight="SemiBold" />
                         <TextBlock x:Name="ModelHint" Style="{StaticResource Hint}" />
+                        <TextBlock x:Name="FolderLabel" Style="{StaticResource Hint}" IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="LocalFolder" Click="LocalFolder_Click" Content="选择本地模型目录" />
+                            <Button x:Name="UseDefault" Click="UseDefault_Click" Content="使用默认目录" />
+                        </StackPanel>
                         <ProgressBar x:Name="Progress" Visibility="Collapsed" AutomationProperties.Name="模型下载进度" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button x:Name="Download" Click="Download_Click" />
