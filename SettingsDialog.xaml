@@ -37,12 +37,19 @@
                     </StackPanel>
                 </Border>
                 <TextBlock Text="课堂提醒" Style="{StaticResource SectionTitle}" Margin="0,5,0,0" />
+                <NumberBox x:Name="EventThreshold" Header="事件提醒阈值（%）" Minimum="1" Maximum="100"
+                           SpinButtonPlacementMode="Inline" AutomationProperties.Name="事件提醒阈值（%）" />
+                <TextBlock Text="签到、点名、提问和作业达到阈值时提醒。本机按措辞和相邻语句分档估计，最高 95%。调低阈值会增加提醒，也可能增加误报。" Style="{StaticResource Hint}" />
                 <Grid ColumnDefinitions="*,Auto">
                     <ToggleSwitch x:Name="Notifications" Header="Windows 通知" OnContent="开启" OffContent="关闭" />
                     <Button Grid.Column="1" Content="测试通知" Click="Test_Click" VerticalAlignment="Bottom" />
                 </Grid>
-                <TextBlock Text="识别签到、点名、提问和作业。关闭系统通知后，事件仍会记在录音的「提醒」中。" Style="{StaticResource Hint}" />
+                <TextBlock Text="关闭通知后，事件仍会记在「提醒」中。姓名和关注词按原文匹配，不受事件阈值限制。" Style="{StaticResource Hint}" />
                 <TextBox x:Name="Words" Header="姓名或关注词（用逗号分隔）" PlaceholderText="例如 王小明，期末考试，deadline" MaxLength="400" />
+                <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
+                <ToggleSwitch x:Name="ShowTranscriptScores" Header="另行标记低分转写" OnContent="开启" OffContent="关闭"
+                              Toggled="TranscriptScores_Toggled" />
+                <NumberBox x:Name="Threshold" Header="转写待核阈值（%，仅影响文字标记）" Minimum="1" Maximum="99" SpinButtonPlacementMode="Inline" />
                 <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
                 <TextBlock Text="DeepSeek" Style="{StaticResource SectionTitle}" />
                 <TextBlock Text="可选服务，可能产生费用。复核只发送候选短句，手动生成摘要会发送该录音的转写全文。两者都不发送音频。" Style="{StaticResource Hint}" />
@@ -50,10 +57,8 @@
                 <TextBox x:Name="ModelName" Header="模型名称" PlaceholderText="deepseek-flash" />
                 <PasswordBox x:Name="ApiKey" Header="API 密钥" PasswordRevealMode="Peek" />
                 <CheckBox x:Name="Forget" Content="清除已保存的密钥" />
-                <ToggleSwitch x:Name="Cloud" Header="低置信度事件交给 DeepSeek 复核" OnContent="开启" OffContent="关闭" />
-                <TextBlock Text="仅在实时转写时复核。包含关注词的句子由本机处理。接口不可用时保留本地明确匹配。" Style="{StaticResource Hint}" />
-                <NumberBox x:Name="Threshold" Header="低置信度阈值（%）" Minimum="1" Maximum="99" SpinButtonPlacementMode="Inline" />
-                <TextBlock Text="分数来自识别模型的逐词元输出，仅作判断参考。密钥使用当前 Windows 用户凭据加密保存。" Style="{StaticResource Hint}" />
+                <ToggleSwitch x:Name="Cloud" Header="用 DeepSeek 复核模糊事件" OnContent="开启" OffContent="关闭" />
+                <TextBlock Text="实时转写时，复核未达阈值的模糊线索。复核分数达到同一阈值才提醒。含关注词的句子留在本机。密钥由当前 Windows 用户凭据加密保存。" Style="{StaticResource Hint}" />
             </StackPanel>
         </ScrollViewer>
     </Grid>

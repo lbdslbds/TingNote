@@ -59,7 +59,7 @@ public sealed partial class MainPage
                 Microphones.Open(prefs.MicrophoneId));
             ToolTipService.SetToolTip(LiveState, null);
             detector = new Events(prefs);
-            transcript = new LiveTranscript(note, prefs.Threshold, AppendLine);
+            transcript = new LiveTranscript(note, prefs.TranscriptThreshold, AppendLine);
             nextReview = DateTimeOffset.MinValue;
             bool withModel = HasModel;
             string? directory = withModel ? models.Resolve(prefs) : null;
@@ -116,38 +116,43 @@ public sealed partial class MainPage
     private void Receive(Note note, Recognition result)
     {
         var part = result.Sentence;
-        transcript!.Receive(result);
         double time = capture!.Seconds;
+        var evaluation = detector!.Evaluate(result, time);
+        transcript!.Receive(result, evaluation.Scores);
         if (result.Final)
         {
             note.Seconds = time;
             SaveProgress(note, part);
             if (note.Segments.Count == 1) UpdatePanels();
         }
-        foreach (var d in detector!.Evaluate(result, time))
+        foreach (var score in evaluation.Alerts) AddAlert(note, score.ToAlert(part.Time));
+        if (evaluation.Review is Kind kind && !stopping && DateTimeOffset.UtcNow >= nextReview)
         {
-            if (d.Review && !stopping && DateTimeOffset.UtcNow >= nextReview)
-            {
-                nextReview = DateTimeOffset.UtcNow.AddSeconds(6);
-                _ = ReviewAsync(note, part, d, cancellation!.Token);
-            }
-            else if (d.Strong) AddAlert(note, part.Time, d.Kind, false);
+            nextReview = DateTimeOffset.UtcNow.AddSeconds(6);
+            _ = ReviewAsync(note, note.Segments.Count - 1, kind, cancellation!.Token);
         }
     }
 
-    private async Task ReviewAsync(Note note, Segment part, Decision decision, CancellationToken token)
+    private async Task ReviewAsync(Note note, int index, Kind kind, CancellationToken token)
     {
+        var part = note.Segments[index];
+        EventScore score;
         try
         {
-            bool accepted = await new DeepSeek(prefs).ConfirmAsync(decision.Kind, part.Text, token);
-            if (accepted && !token.IsCancellationRequested && note == current) AddAlert(note, part.Time, decision.Kind, true);
+            score = await new DeepSeek(prefs).AssessAsync(kind, part.Text, token);
         }
         catch (Exception)
         {
-            if (token.IsCancellationRequested || note != current) return;
-            Warn("DeepSeek 复核未完成，已采用本地判断。请检查设置和网络。");
-            if (decision.Strong) AddAlert(note, part.Time, decision.Kind, false);
+            if (!token.IsCancellationRequested && note == current)
+                Warn("DeepSeek 复核未完成，已保留本地评分。请检查设置和网络。");
+            return;
         }
+        if (token.IsCancellationRequested || note != current || capture is null || detector is null) return;
+        var revised = note.Segments[index] = part with { ReviewedEvent = score };
+        var scores = Events.Estimate(revised, index == 0 ? null : note.Segments[index - 1]);
+        ((LineItem)Lines.Items[index]).Update(revised, prefs.TranscriptThreshold, true, scores);
+        SaveProgress(note, revised, replaceIndex: index);
+        if (detector.TryAcceptReview(score, capture.Seconds)) AddAlert(note, score.ToAlert(part.Time, reviewed: true));
     }
 
     private void SaveRecording(Note note)
@@ -156,20 +161,22 @@ public sealed partial class MainPage
         catch (Exception ex) { Warn("录音信息保存失败。" + ex.Message); }
     }
 
-    private void SaveProgress(Note note, Segment? part = null, Alert? alert = null)
+    private void SaveProgress(Note note, Segment? part = null, Alert? alert = null, int? replaceIndex = null)
     {
-        try { library.Append(note, part, alert); }
+        try { library.Append(note, part, alert, replaceIndex); }
         catch (Exception ex) { Warn("转写进度保存失败，结束录音时会重新保存。" + ex.Message); }
     }
 
-    private void AddAlert(Note note, double time, Kind kind, bool reviewed)
+    private void AddAlert(Note note, Alert alert)
     {
-        var alert = new Alert(time, Events.Title(kind), reviewed);
         note.Alerts.Add(alert);
         Alerts.Items.Add(FormatAlert(alert));
         SaveProgress(note, alert: alert);
         UpdatePanels();
-        if (prefs.Notify && Notify(alert.Label, reviewed ? "DeepSeek 复核通过，请留意课堂。" : "请留意正在进行的课堂。") is string error)
+        string detail = alert.EventConfidence is int score
+            ? $"{(alert.Reviewed ? "DeepSeek 复核" : "本地估计")} {score}%  ·  请留意课堂。"
+            : "请留意正在进行的课堂。";
+        if (prefs.Notify && Notify(alert.Label, detail) is string error)
             Warn(error);
     }
 
@@ -279,8 +286,8 @@ public sealed partial class MainPage
                 if (!result.Final) return;
                 var part = result.Sentence;
                 segments.Add(part);
-                foreach (var d in events.Evaluate(result, part.Time))
-                    alerts.Add(new Alert(part.Time, Events.Title(d.Kind), false));
+                foreach (var score in events.Evaluate(result, part.Time).Alerts)
+                    alerts.Add(score.ToAlert(part.Time));
                 queue.TryEnqueue(() =>
                 {
                     if (!token.IsCancellationRequested) WorkLabel.Text = $"{progress}  ·  {Note.Clock(part.Time)} / {Note.Clock(note.Seconds)}";

@@ -193,9 +193,11 @@
                                 <ListView.ItemTemplate>
                                     <DataTemplate x:DataType="local:LineItem">
                                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
-                                            <StackPanel Spacing="4" MinWidth="60" Margin="0,4,0,0">
+                                            <StackPanel Spacing="4" MinWidth="84" Margin="0,4,0,0">
                                                 <TextBlock Text="{x:Bind Stamp, Mode=OneWay}" Style="{StaticResource Hint}" FontFamily="Consolas" />
-                                                <TextBlock Text="{x:Bind Score, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                                <TextBlock FontSize="12">
+                                                    <Run Text="{x:Bind EventLabel, Mode=OneWay}" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" /><Run Text="{x:Bind Score, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                                </TextBlock>
                                             </StackPanel>
                                             <TextBlock Grid.Column="1" Text="{x:Bind Text, Mode=OneWay}" TextWrapping="Wrap" FontSize="17"
                                                        LineHeight="28" IsTextSelectionEnabled="True" />

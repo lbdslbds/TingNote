@@ -33,9 +33,15 @@ public sealed partial class SettingsDialog : ContentDialog
         Cloud.IsOn = current.Review;
         Notifications.IsOn = current.Notify;
         Words.Text = current.Keywords;
+        EventThreshold.Value = current.EventThreshold;
         Threshold.Value = current.Threshold;
+        ShowTranscriptScores.IsOn = current.ShowTranscriptScores;
+        Threshold.Visibility = current.ShowTranscriptScores ? Visibility.Visible : Visibility.Collapsed;
         ModelInfo();
     }
+
+    private void TranscriptScores_Toggled(object sender, RoutedEventArgs e) =>
+        Threshold.Visibility = ShowTranscriptScores.IsOn ? Visibility.Visible : Visibility.Collapsed;
 
     private async void ModelInfo()
     {
@@ -198,6 +204,8 @@ public sealed partial class SettingsDialog : ContentDialog
             {
                 Theme = (AppTheme)ThemeChoice.SelectedIndex,
                 Keywords = Words.Text.Trim(), Notify = Notifications.IsOn, Review = Cloud.IsOn,
+                EventThreshold = double.IsNaN(EventThreshold.Value) ? 75 : (int)Math.Clamp(Math.Round(EventThreshold.Value), 1, 100),
+                ShowTranscriptScores = ShowTranscriptScores.IsOn,
                 Threshold = double.IsNaN(Threshold.Value) ? 75 : (int)Math.Clamp(Threshold.Value, 1, 99),
                 Model = ModelName.Text.Trim(), Endpoint = address
             }).WithKey(key);

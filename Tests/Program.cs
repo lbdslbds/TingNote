@@ -125,7 +125,10 @@ try
     var before = new FileInfo(Path.ChangeExtension(library.Audio(active), ".json")).Length;
     string journal = Path.ChangeExtension(library.Audio(active), ".jsonl");
     long size = new FileInfo(journal).Length;
-    var alert = new Alert(3, "提醒", false);
+    var revision = active.Segments[1] with { ReviewedEvent = new EventScore(Kind.CheckIn, 84) };
+    active.Segments[1] = revision;
+    library.Append(active, revision, replaceIndex: 1);
+    var alert = revision.ReviewedEvent.ToAlert(3, reviewed: true);
     active.Alerts.Add(alert);
     library.Append(active, alert: alert);
     active.Seconds = 5;
@@ -136,6 +139,8 @@ try
         recovered.Alerts.SequenceEqual(active.Alerts) && size < new FileInfo(journal).Length &&
         before == new FileInfo(Path.ChangeExtension(library.Audio(active), ".json")).Length,
         "录音只追加新内容，异常中断时恢复完整句、提醒和暂停时间，忽略残缺尾行");
+    Check(recovered.Segments[1] is { Confidence: .94, ReviewedEvent.Percent: 84 } &&
+        recovered.Alerts.Single().EventConfidence == 84, "复核修订原句并保留独立的转写分数和提醒分数");
     library.Save(active);
     Check(!File.Exists(journal) && library.LoadNotes().Single().Segments.SequenceEqual(active.Segments),
         "结束时一次合并，不重复恢复旧句");
@@ -236,21 +241,18 @@ try
     }
 
     var settings = prefs with { Review = true, Keywords = "小明,Alex" };
-    var detector = new Events(settings);
-    Recognition Line(string phrase, double score = .95, bool final = true) => new(new(0, phrase, score), final);
-    Check(!detector.Evaluate(Line("今天不用签到"), 0).Any(), "排除否定语句");
-    Check(!detector.Evaluate(Line("请大家签到", final: false), 1).Any(), "首次临时结果不提醒");
-    Check(detector.Evaluate(Line("请大家签到", final: false), 2).Single() is { Kind: Kind.CheckIn, Review: false }, "稳定结果及时提醒");
-    Check(!detector.Evaluate(Line("请大家签到"), 3).Any(), "同一句不重复提醒");
-    Check(!detector.Evaluate(Line("请大家签到"), 5).Any(), "冷却期内不重复");
-    Check(detector.Evaluate(Line("现在开始点名", .4), 20).Single() is { Kind: Kind.Roll, Review: true }, "低分交给 DeepSeek");
-    Check(detector.Evaluate(Line("Who can explain this?"), 21).Single().Kind == Kind.Question, "英文提问");
-    Check(detector.Evaluate(Line("小明同学", .3), 29).Single() is { Kind: Kind.Keyword, Review: false }, "关注词留在本地");
-    Check(detector.Evaluate(Line("今天的作业是第三题"), 30).Single().Kind == Kind.Homework, "中文作业");
-    Check(!new Events(prefs).Evaluate(Line("昨天的作业"), 0).Any(), "默认不调用外部服务");
+    EventChecks.Run(Check);
     using var http = new HttpClient(new FakeHandler());
     var ai = new DeepSeek(settings, http);
-    Check(await ai.ConfirmAsync(Kind.Roll, "现在开始点名", default), "模拟复核协议");
+    Check(await ai.AssessAsync(Kind.Roll, "点名的事", default) == new EventScore(Kind.Roll, 81), "模拟复核返回事件分数");
+    foreach (var bad in new[] { "-1", "101", "true", "0.75", "\"95\"" })
+    {
+        using var invalidClient = new HttpClient(new FakeHandler(bad));
+        bool rejected = false;
+        try { await new DeepSeek(settings, invalidClient).AssessAsync(Kind.CheckIn, "活动签到", default); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "拒绝非法复核分数 " + bad);
+    }
     Check(await ai.SummarizeAsync(note.Transcript(), default) == "课程摘要", "模拟摘要协议");
     Check(await ai.SummarizeAsync(new string('语', 25000), default) == "课程摘要", "长录音分块和合并");
     bool refused = false;
@@ -341,7 +343,7 @@ try
 }
 finally { Directory.Delete(root, true); }
 
-sealed class FakeHandler : HttpMessageHandler
+sealed class FakeHandler(string confidence = "81") : HttpMessageHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
@@ -349,7 +351,7 @@ sealed class FakeHandler : HttpMessageHandler
             request.Headers.Authorization?.Parameter != "offline-test-only") throw new InvalidOperationException();
         var body = await request.Content!.ReadAsStringAsync(token);
         var result = body.Contains("response_format")
-            ? """{"choices":[{"message":{"content":"{\"trigger\":true}"}}]}"""
+            ? """{"choices":[{"message":{"content":"{\"confidence\":VALUE}"}}]}""".Replace("VALUE", confidence.Replace("\"","\\\""))
             : """{"choices":[{"message":{"content":"课程摘要"}}]}""";
         return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(result) };
     }

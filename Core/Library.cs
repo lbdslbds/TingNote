@@ -21,6 +21,9 @@ public sealed record Preferences
     public string Model { get; init; } = "deepseek-flash";
     public string ProtectedKey { get; init; } = "";
     public int Threshold { get; init; } = 75;
+    public bool ShowTranscriptScores { get; init; }
+    [JsonIgnore] public int TranscriptThreshold => ShowTranscriptScores ? Threshold : 0;
+    public int EventThreshold { get; init; } = 75;
 
     public Preferences WithKey(string key) => this with
     {
@@ -40,9 +43,14 @@ public sealed record Preferences
     }
 }
 
-public sealed record Segment(double Time, string Text, double? Confidence);
-public sealed record Alert(double Time, string Label, bool Reviewed);
-internal sealed record RecordingUpdate(double Seconds, Segment? Sentence, Alert? Alert);
+public sealed record Segment(double Time, string Text, double? Confidence)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EventScore? ReviewedEvent { get; init; }
+}
+public sealed record Alert(double Time, string Label, bool Reviewed, int? EventConfidence = null);
+internal sealed record RecordingUpdate(double Seconds, Segment? Sentence, Alert? Alert,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ReplaceIndex = null);
 public sealed class Note
 {
     public Guid Id { get; init; } = Guid.NewGuid();
@@ -117,9 +125,9 @@ public sealed class Library
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Snapshot is already durable. */ }
     }
 
-    public void Append(Note note, Segment? part = null, Alert? alert = null)
+    public void Append(Note note, Segment? part = null, Alert? alert = null, int? replaceIndex = null)
     {
-        var update = new RecordingUpdate(note.Seconds, part, alert);
+        var update = new RecordingUpdate(note.Seconds, part, alert, replaceIndex);
         File.AppendAllText(Journal(note), JsonSerializer.Serialize(update, StorageJson.Default.RecordingUpdate) + "\n");
     }
 
@@ -133,7 +141,13 @@ public sealed class Library
             try { update = JsonSerializer.Deserialize(line, StorageJson.Default.RecordingUpdate); }
             catch (JsonException) { continue; } // Power loss during the last append.
             if (update is null) continue;
-            if (update.Sentence is not null) note.Segments.Add(update.Sentence);
+            if (update.Sentence is { } part)
+            {
+                if (update.ReplaceIndex is not int index) note.Segments.Add(part);
+                else if (index >= 0 && index < note.Segments.Count &&
+                    note.Segments[index].Time == part.Time && note.Segments[index].Text == part.Text)
+                    note.Segments[index] = part;
+            }
             if (update.Alert is not null) note.Alerts.Add(update.Alert);
             note.Seconds = Math.Max(note.Seconds, update.Seconds);
         }

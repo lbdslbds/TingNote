@@ -150,7 +150,12 @@ public sealed partial class MainPage : Page
         if (selected is null) { UpdateWelcome(); return; }
         Title.Text = selected.Title;
         Metadata.Text = $"{selected.Started:yyyy年M月d日  HH:mm}   ·   {(selected.Group == "" ? "未分组" : selected.Group)}";
-        foreach (var part in selected.Segments) Lines.Items.Add(new LineItem(part, prefs.Threshold));
+        Segment? prior = null;
+        foreach (var part in selected.Segments)
+        {
+            Lines.Items.Add(new LineItem(part, prefs.TranscriptThreshold, scores: Events.Estimate(part, prior)));
+            prior = part;
+        }
         foreach (var alert in selected.Alerts) Alerts.Items.Add(FormatAlert(alert));
         Summary.Text = selected.Summary;
         Tabs.SelectedItem = TextTab;
@@ -169,7 +174,8 @@ public sealed partial class MainPage : Page
         Prepare.Content = installed ? "新建录音" : "设置转写模型";
     }
 
-    private static string FormatAlert(Alert alert) => $"{Note.Clock(alert.Time)}     {alert.Label}" + (alert.Reviewed ? "  ·  DeepSeek 复核" : "");
+    private static string FormatAlert(Alert alert) => $"{Note.Clock(alert.Time)}     {alert.Label}" +
+        (alert.EventConfidence is int score ? $"  {score}%" : "") + (alert.Reviewed ? "  ·  DeepSeek 复核" : "");
 
     private void Tabs_Changed(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
@@ -208,7 +214,7 @@ public sealed partial class MainPage : Page
     private async void OpenSettings() => await Guard(async () =>
     {
         if (Busy || settingsOpen) return;
-        int previousThreshold = prefs.Threshold;
+        int previousThreshold = prefs.TranscriptThreshold;
         var dialog = new SettingsDialog(prefs, models, library, () => Notify("测试通知", "听记的 Windows 提醒已就绪。"))
             { XamlRoot = XamlRoot, RequestedTheme = ActualTheme };
         settingsOpen = true;
@@ -223,8 +229,8 @@ public sealed partial class MainPage : Page
             App.Shell.ApplyTheme(prefs.Theme);
         }
         // Keep the current tab, scroll position and player intact when returning from settings.
-        if (prefs.Threshold != previousThreshold)
-            foreach (LineItem line in Lines.Items) line.UpdateThreshold(prefs.Threshold);
+        if (prefs.TranscriptThreshold != previousThreshold)
+            foreach (LineItem line in Lines.Items) line.UpdateThreshold(prefs.TranscriptThreshold);
         if (current is null) UpdateWelcome();
         else if (current.Segments.Count == 0) UpdatePanels();
         PrepareModel();
