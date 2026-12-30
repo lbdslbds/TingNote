@@ -143,16 +143,11 @@ public sealed partial class MainPage : Page
         }
         ResetPlayer();
         current = selected;
-        bool installed = HasModel;
         Welcome.Visibility = Visible(selected is null);
         Detail.Visibility = Visible(selected is not null);
-        WelcomeTitle.Text = installed ? "准备好录音了" : "让录音同步变成文字";
-        WelcomeText.Text = installed ? "从左下角选择麦克风，开始录音后这里会显示中英文字幕。"
-            : "在设置中选择本地 X-ASR 目录或下载模型。\n也可以先录音，稍后再转写。";
-        Prepare.Content = installed ? "新建录音" : "设置转写模型";
         Lines.Items.Clear();
         Alerts.Items.Clear();
-        if (selected is null) return;
+        if (selected is null) { UpdateWelcome(); return; }
         Title.Text = selected.Title;
         Metadata.Text = $"{selected.Started:yyyy年M月d日  HH:mm}   ·   {(selected.Group == "" ? "未分组" : selected.Group)}";
         foreach (var part in selected.Segments) Lines.Items.Add(new LineItem(part, prefs.Threshold));
@@ -163,6 +158,15 @@ public sealed partial class MainPage : Page
         Seek.Maximum = Math.Max(.1, selected.Seconds);
         Play.IsEnabled = File.Exists(library.Audio(selected));
         UpdatePanels();
+    }
+
+    private void UpdateWelcome()
+    {
+        bool installed = HasModel;
+        WelcomeTitle.Text = installed ? "准备好录音了" : "让录音同步变成文字";
+        WelcomeText.Text = installed ? "从左下角选择麦克风，开始录音后这里会显示中英文字幕。"
+            : "在设置中选择本地 X-ASR 目录或下载模型。\n也可以先录音，稍后再转写。";
+        Prepare.Content = installed ? "新建录音" : "设置转写模型";
     }
 
     private static string FormatAlert(Alert alert) => $"{Note.Clock(alert.Time)}     {alert.Label}" + (alert.Reviewed ? "  ·  DeepSeek 复核" : "");
@@ -204,6 +208,7 @@ public sealed partial class MainPage : Page
     private async void OpenSettings() => await Guard(async () =>
     {
         if (Busy || settingsOpen) return;
+        int previousThreshold = prefs.Threshold;
         var dialog = new SettingsDialog(prefs, models, library, () => Notify("测试通知", "听记的 Windows 提醒已就绪。"))
             { XamlRoot = XamlRoot, RequestedTheme = ActualTheme };
         settingsOpen = true;
@@ -217,7 +222,11 @@ public sealed partial class MainPage : Page
             settingsOpen = false;
             App.Shell.ApplyTheme(prefs.Theme);
         }
-        ShowNote(current);
+        // Keep the current tab, scroll position and player intact when returning from settings.
+        if (prefs.Threshold != previousThreshold)
+            foreach (LineItem line in Lines.Items) line.UpdateThreshold(prefs.Threshold);
+        if (current is null) UpdateWelcome();
+        else if (current.Segments.Count == 0) UpdatePanels();
         PrepareModel();
     });
 

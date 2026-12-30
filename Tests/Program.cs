@@ -111,6 +111,17 @@ try
         active.Segments.Count == 1, "新句只追加一次，上一句留在原位并保留校正后的时间、文字和分数");
     live.Receive(new(new(3, "第二句", .94), true));
     library.Append(active, active.Segments[1]);
+    var savedRow = new LineItem(active.Segments[1], 75);
+    var changedProperties = new List<string?>();
+    savedRow.PropertyChanged += (_, e) => changedProperties.Add(e.PropertyName);
+    savedRow.UpdateThreshold(95);
+    savedRow.UpdateThreshold(99);
+    Check(savedRow.Score.Contains("待核") && changedProperties.SequenceEqual([nameof(LineItem.Score)]),
+        "提高阈值只更新已完成转写的待核标记，标记不变时不重复通知");
+    savedRow.UpdateThreshold(94);
+    firstRow.UpdateThreshold(50);
+    Check(savedRow.Score == "" && changedProperties.Count == 2 && firstRow.Score == "" &&
+        firstRow == rows[0] && changes == 2, "降低阈值后原位清除历史转写和刚定稿字幕的待核标记");
     var before = new FileInfo(Path.ChangeExtension(library.Audio(active), ".json")).Length;
     string journal = Path.ChangeExtension(library.Audio(active), ".jsonl");
     long size = new FileInfo(journal).Length;

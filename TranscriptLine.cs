@@ -5,6 +5,7 @@ namespace TingNote;
 
 public sealed partial class LineItem : INotifyPropertyChanged
 {
+    private Segment? finalSegment;
     public string Stamp { get; private set; }
     public string Text { get; private set; }
     public string Score { get; private set; }
@@ -15,11 +16,20 @@ public sealed partial class LineItem : INotifyPropertyChanged
     {
         Stamp = Note.Clock(value.Time);
         Text = value.Text;
-        Score = Label(value, threshold, final);
+        finalSegment = final ? value : null;
+        Score = Label(threshold);
     }
 
-    private static string Label(Segment part, int threshold, bool final) =>
-        !final ? "识别中" : part.Confidence is double s && s * 100 < threshold ? $"待核 {s:P0}" : "";
+    private string Label(int threshold) =>
+        finalSegment is null ? "识别中" : finalSegment.Confidence is double s && s * 100 < threshold ? $"待核 {s:P0}" : "";
+
+    internal void UpdateThreshold(int threshold)
+    {
+        var score = Label(threshold);
+        if (Score == score) return;
+        Score = score;
+        PropertyChanged?.Invoke(this, new(nameof(Score)));
+    }
 
     internal void Update(Segment value, int threshold, bool final)
     {
@@ -35,8 +45,8 @@ public sealed partial class LineItem : INotifyPropertyChanged
             Stamp = stamp;
             PropertyChanged?.Invoke(this, new(nameof(Stamp)));
         }
-        Score = Label(value, threshold, true);
-        PropertyChanged?.Invoke(this, new(nameof(Score)));
+        finalSegment = value;
+        UpdateThreshold(threshold);
     }
 }
 
