@@ -23,7 +23,7 @@ public sealed partial class LineItem : INotifyPropertyChanged
     }
 
     private static string Describe(Segment value, IReadOnlyDictionary<Kind, int>? scores) =>
-        string.Join("\n", (scores ?? Events.Estimate(value)).Select(pair =>
+        string.Join("\n", (scores ?? Events.VisibleScores(value)).Select(pair =>
             $"{Events.Name(pair.Key)} {pair.Value}%" + (value.ReviewedEvent?.Kind == pair.Key ? " · AI" : "")));
 
     private string Label(int threshold)
@@ -75,7 +75,6 @@ internal sealed class LiveTranscript(Note note, int threshold, Action<LineItem> 
     public void Receive(Recognition result, IReadOnlyDictionary<Kind, int>? scores = null)
     {
         var part = result.Sentence;
-        if (result.Final) scores ??= Events.Estimate(part, note.Segments.LastOrDefault());
         if (draft is null)
         {
             draft = new LineItem(part, threshold, result.Final, scores);
@@ -89,9 +88,6 @@ internal sealed class LiveTranscript(Note note, int threshold, Action<LineItem> 
         draft = null;
     }
 
-    public void Complete()
-    {
-        // Only needed when a device failure prevented the usual final callback.
-        if (pending is not null) Receive(new(pending with { Confidence = 0 }, true));
-    }
+    // Only needed when a device failure prevented the usual final callback.
+    public Recognition? PendingFinal => pending is null ? null : new(pending with { Confidence = 0 }, true);
 }

@@ -210,9 +210,11 @@
                                 <Button x:Name="ConvertAudio" Content="转写此录音" Click="Transcribe_Click" HorizontalAlignment="Center" />
                             </StackPanel>
                         </Grid>
-                        <Grid x:Name="AlertPanel" Visibility="Collapsed">
+                        <Grid x:Name="AlertPanel" Visibility="Collapsed" RowDefinitions="*,Auto">
                             <ListView x:Name="Alerts" SelectionMode="None" AutomationProperties.Name="事件记录" />
                             <TextBlock x:Name="AlertHint" Text="暂无提醒" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource Hint}" />
+                            <Button x:Name="AnalyzeEvents" Grid.Row="1" Click="AnalyzeEvents_Click" Margin="0,8,0,0"
+                                    Content="根据转写重新识别提醒" HorizontalAlignment="Center" />
                         </Grid>
                         <Grid x:Name="SummaryPanel" Visibility="Collapsed" RowDefinitions="*,Auto">
                             <ScrollViewer>

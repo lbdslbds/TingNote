@@ -24,6 +24,8 @@ public sealed record Preferences
     public bool ShowTranscriptScores { get; init; }
     [JsonIgnore] public int TranscriptThreshold => ShowTranscriptScores ? Threshold : 0;
     public int EventThreshold { get; init; } = 75;
+    public int ContextSeconds { get; init; } = 40;
+    [JsonIgnore] public int ContextWindow => Math.Clamp(ContextSeconds, 0, 120);
 
     public Preferences WithKey(string key) => this with
     {
@@ -45,6 +47,8 @@ public sealed record Preferences
 
 public sealed record Segment(double Time, string Text, double? Confidence)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ActivityScores? Activities { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public EventScore? ReviewedEvent { get; init; }
 }
@@ -75,6 +79,7 @@ public sealed class Library
 {
     public string Root { get; }
     public string Models => Path.Combine(Root, "Models");
+    public HorizonStore Horizon => new(Models);
     public string Recordings => Path.Combine(Root, "Recordings");
     public string Audio(Note note) => Path.Combine(Recordings, $"{note.Id:N}.wav");
     private string SettingsFile => Path.Combine(Root, "settings.json");

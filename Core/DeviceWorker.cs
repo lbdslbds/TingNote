@@ -20,10 +20,8 @@ internal sealed class DeviceWorker : ITransducer
     public long CommittedSamples { get; private set; }
     internal int ProcessId => process.Id;
 
-    internal DeviceWorker(string directory, InferenceDevice device, Action<Recognition> deliver, long offset)
+    internal static ProcessStartInfo StartInfo(string mode)
     {
-        this.deliver = deliver;
-        CommittedSamples = offset;
         var exe = Environment.ProcessPath ?? throw new IOException("无法定位推理程序。");
         var start = new ProcessStartInfo(exe)
         {
@@ -34,8 +32,15 @@ internal sealed class DeviceWorker : ITransducer
         if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory,
                 System.Reflection.Assembly.GetEntryAssembly()!.GetName().Name + ".dll"));
-        start.ArgumentList.Add(Mode);
+        start.ArgumentList.Add(mode);
+        return start;
+    }
 
+    internal DeviceWorker(string directory, InferenceDevice device, Action<Recognition> deliver, long offset)
+    {
+        this.deliver = deliver;
+        CommittedSamples = offset;
+        var start = StartInfo(Mode);
         // Cache generation and decoding share the slot, including recordings
         // that start during installation. Never hold two loaded models.
         slot.Wait();
@@ -127,7 +132,7 @@ internal sealed class DeviceWorker : ITransducer
     // anonymous pipes. Audio never needs to be staged in another file.
     internal static bool TryRun(string[] args)
     {
-        if (args is not [Mode]) return false;
+        if (args is not [Mode]) return HorizonWorker.TryRun(args);
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return true;
         using var input = new BinaryReader(Console.OpenStandardInput(), Encoding.UTF8);
         using var output = new BinaryWriter(new BufferedStream(Console.OpenStandardOutput()), Encoding.UTF8);

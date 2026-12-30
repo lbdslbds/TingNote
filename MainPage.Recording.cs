@@ -72,7 +72,7 @@ public sealed partial class MainPage
                 if (capture != session || stopping || !session.Decoding) return;
                 liveDevice = $"实时转写 · {device.Label}";
                 ToolTipService.SetToolTip(LiveState, device.Detail);
-                if (!session.Paused) LiveState.Text = liveDevice;
+                if (!session.Paused) LiveState.Text = LiveDevices;
             }));
             changing = true;
             Search.Text = "";
@@ -81,6 +81,7 @@ public sealed partial class MainPage
             current = note;
             Begin();
             RefreshList(note);
+            if (withModel) StartActivities();
             UpdateRecordingControls();
             Elapsed.Text = "00:00";
             Stop.IsEnabled = true;
@@ -93,6 +94,7 @@ public sealed partial class MainPage
             capture?.Dispose();
             capture = null;
             transcript = null;
+            await FinishActivitiesAsync();
             if (Busy) End();
             if (File.Exists(path) && new FileInfo(path).Length < 128)
             {
@@ -117,20 +119,16 @@ public sealed partial class MainPage
     {
         var part = result.Sentence;
         double time = capture!.Seconds;
-        var evaluation = detector!.Evaluate(result, time);
-        transcript!.Receive(result, evaluation.Scores);
+        int index = note.Segments.Count;
+        transcript!.Receive(result);
         if (result.Final)
         {
             note.Seconds = time;
             SaveProgress(note, part);
             if (note.Segments.Count == 1) UpdatePanels();
         }
-        foreach (var score in evaluation.Alerts) AddAlert(note, score.ToAlert(part.Time));
-        if (evaluation.Review is Kind kind && !stopping && DateTimeOffset.UtcNow >= nextReview)
-        {
-            nextReview = DateTimeOffset.UtcNow.AddSeconds(6);
-            _ = ReviewAsync(note, note.Segments.Count - 1, kind, cancellation!.Token);
-        }
+        if (detector!.Keyword(part, result.Final) is { } keyword) AddAlert(note, keyword);
+        QueueActivity(note, result, index);
     }
 
     private async Task ReviewAsync(Note note, int index, Kind kind, CancellationToken token)
@@ -149,10 +147,9 @@ public sealed partial class MainPage
         }
         if (token.IsCancellationRequested || note != current || capture is null || detector is null) return;
         var revised = note.Segments[index] = part with { ReviewedEvent = score };
-        var scores = Events.Estimate(revised, index == 0 ? null : note.Segments[index - 1]);
-        ((LineItem)Lines.Items[index]).Update(revised, prefs.TranscriptThreshold, true, scores);
+        UpdateEventLine(index, revised);
         SaveProgress(note, revised, replaceIndex: index);
-        if (detector.TryAcceptReview(score, capture.Seconds)) AddAlert(note, score.ToAlert(part.Time, reviewed: true));
+        if (detector.TryAcceptReview(score, part.Time)) AddAlert(note, score.ToAlert(part.Time, reviewed: true));
     }
 
     private void SaveRecording(Note note)
@@ -174,7 +171,7 @@ public sealed partial class MainPage
         SaveProgress(note, alert: alert);
         UpdatePanels();
         string detail = alert.EventConfidence is int score
-            ? $"{(alert.Reviewed ? "DeepSeek 复核" : "本地估计")} {score}%  ·  请留意课堂。"
+            ? $"{(alert.Reviewed ? "DeepSeek 复核" : "Horizon")} {score}%  ·  请留意课堂。"
             : "请留意正在进行的课堂。";
         if (prefs.Notify && Notify(alert.Label, detail) is string error)
             Warn(error);
@@ -207,7 +204,7 @@ public sealed partial class MainPage
         PauseIcon.Glyph = paused ? "\uE768" : "\uE769";
         PauseLabel.Text = paused ? "继续" : "暂停";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Pause, PauseLabel.Text + "录音");
-        LiveState.Text = paused ? "已暂停" : liveDevice;
+        LiveState.Text = paused ? "已暂停" : LiveDevices;
         RecordingDot.Opacity = paused ? .35 : 1;
         UpdatePanels();
     }
@@ -250,7 +247,8 @@ public sealed partial class MainPage
         finally
         {
             note.Seconds = session.Seconds;
-            transcript?.Complete();
+            if (transcript?.PendingFinal is { } final) Receive(note, final);
+            await FinishActivitiesAsync();
             transcript = null;
             SaveRecording(note);
             capture = null;
@@ -274,38 +272,39 @@ public sealed partial class MainPage
         var token = cancellation!.Token;
         try
         {
-            List<Segment> segments = [];
-            List<Alert> alerts = [];
-            var events = new Events(prefs with { Review = false });
+            var store = library.Horizon;
             var queue = DispatcherQueue;
             string directory = models.Resolve(prefs);
             var preparation = models.PrepareAsync(directory);
             string progress = "正在本机转写";
-            await Task.Run(() => StreamingAsr.Transcribe(directory, library.Audio(note), result =>
+            var replay = await Task.Run(() =>
             {
-                if (!result.Final) return;
-                var part = result.Sentence;
-                segments.Add(part);
-                foreach (var score in events.Evaluate(result, part.Time).Alerts)
-                    alerts.Add(score.ToAlert(part.Time));
-                queue.TryEnqueue(() =>
+                using var model = store.Installed ? new HorizonModel(store) : null;
+                var analysis = new ActivityReplay(prefs, model is null ? null : model.Score);
+                StreamingAsr.Transcribe(directory, library.Audio(note), result =>
                 {
-                    if (!token.IsCancellationRequested) WorkLabel.Text = $"{progress}  ·  {Note.Clock(part.Time)} / {Note.Clock(note.Seconds)}";
-                });
-            }, token, preparation, device => queue.TryEnqueue(() =>
-            {
-                if (token.IsCancellationRequested) return;
-                progress = $"正在转写 · {device.Label}";
-                WorkLabel.Text = progress;
-                ToolTipService.SetToolTip(WorkLabel, device.Detail);
-            })), token);
+                    if (!result.Final) return;
+                    var part = result.Sentence;
+                    analysis.Append(part);
+                    string deviceLabel = model == null ? "" : $" · 提醒 {model.Device}";
+                    queue.TryEnqueue(() =>
+                    {
+                        if (!token.IsCancellationRequested) WorkLabel.Text = $"{progress}{deviceLabel}  ·  {Note.Clock(part.Time)} / {Note.Clock(note.Seconds)}";
+                    });
+                }, token, preparation, device => queue.TryEnqueue(() =>
+                {
+                    if (token.IsCancellationRequested) return;
+                    progress = $"正在转写 · {device.Label}";
+                    WorkLabel.Text = progress;
+                    ToolTipService.SetToolTip(WorkLabel, device.Detail);
+                }));
+                return analysis;
+            }, token);
             token.ThrowIfCancellationRequested();
-            if (segments.Count == 0) { Warn("没有识别到语音，已保留原内容。"); return; }
-            var prior = (note.Segments, note.Alerts, note.Summary);
-            (note.Segments, note.Alerts, note.Summary) = (segments, alerts, "");
-            try { library.Save(note); }
-            catch { (note.Segments, note.Alerts, note.Summary) = prior; throw; }
+            if (replay.Segments.Count == 0) { Warn("没有识别到语音，已保留原内容。"); return; }
+            SaveAnalysis(note, replay, "");
             ShowNote(note);
+            if (!store.Installed) Warn("未安装 Horizon，本次仅按关注词生成提醒。可在设置中安装后重新识别提醒。");
         }
         finally { End(); }
     });

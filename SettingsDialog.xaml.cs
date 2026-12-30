@@ -34,6 +34,8 @@ public sealed partial class SettingsDialog : ContentDialog
         Notifications.IsOn = current.Notify;
         Words.Text = current.Keywords;
         EventThreshold.Value = current.EventThreshold;
+        ContextSeconds.Value = current.ContextWindow;
+        HorizonInfo();
         Threshold.Value = current.Threshold;
         ShowTranscriptScores.IsOn = current.ShowTranscriptScores;
         Threshold.Visibility = current.ShowTranscriptScores ? Visibility.Visible : Visibility.Collapsed;
@@ -42,6 +44,57 @@ public sealed partial class SettingsDialog : ContentDialog
 
     private void TranscriptScores_Toggled(object sender, RoutedEventArgs e) =>
         Threshold.Visibility = ShowTranscriptScores.IsOn ? Visibility.Visible : Visibility.Collapsed;
+
+    private void HorizonInfo()
+    {
+        bool installed = library.Horizon.Installed;
+        HorizonHint.Text = installed
+            ? "已安装  ·  141M  ·  自动选择 NPU → GPU → CPU"
+            : "未安装。下载约 598 MB 后可离线使用。未安装时仅匹配姓名和关注词。";
+        HorizonDownload.Content = installed ? "重新下载" : "下载课堂模型";
+        HorizonImport.IsEnabled = HorizonDownload.IsEnabled = true;
+        HorizonProgress.Visibility = Visibility.Collapsed;
+    }
+
+    private async void HorizonDownload_Click(object sender, RoutedEventArgs e)
+    {
+        if (installation is not null) { installation.Cancel(); return; }
+        await InstallHorizonAsync(null);
+    }
+
+    private async void HorizonImport_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(App.Shell.AppWindow.Id)
+                { Title = "选择包含 onnx/model.onnx 和 tokenizer.json 的 Horizon Small v1.3 目录" };
+            if (await picker.PickSingleFolderAsync() is { } result) await InstallHorizonAsync(result.Path);
+        }
+        catch (Exception ex) { Message(ex.Message); }
+    }
+
+    private async Task InstallHorizonAsync(string? folder)
+    {
+        if (installation is not null) return;
+        using var cancel = new CancellationTokenSource();
+        installation = cancel;
+        IsPrimaryButtonEnabled = Download.IsEnabled = Import.IsEnabled = LocalFolder.IsEnabled =
+            UseDefault.IsEnabled = HorizonImport.IsEnabled = false;
+        HorizonDownload.Content = "取消安装";
+        Notice.IsOpen = false;
+        HorizonProgress.Value = 0;
+        HorizonProgress.Visibility = Visibility.Visible;
+        HorizonHint.Text = "正在安装并校验 Horizon…";
+        var progress = new Progress<int>(value => { if (installation == cancel) HorizonProgress.Value = value; });
+        try
+        {
+            await Task.Run(() => library.Horizon.InstallAsync(folder, progress, cancel.Token));
+            Message("课堂模型已安装，首次使用时会编译并保存设备缓存。", true);
+        }
+        catch (OperationCanceledException) { Message(cancel.IsCancellationRequested ? "已取消安装。" : "下载超时，请重试。"); }
+        catch (Exception ex) { Message("课堂模型安装失败。" + ex.Message); }
+        finally { installation = null; HorizonInfo(); Download.IsEnabled = true; ModelInfo(); }
+    }
 
     private async void ModelInfo()
     {
@@ -94,12 +147,13 @@ public sealed partial class SettingsDialog : ContentDialog
             string path = result.Path;
             if (!ModelStore.Available(path))
                 throw new InvalidDataException("请选择包含 encoder.int8.onnx、decoder.onnx、joiner.int8.onnx 和 tokens.txt 的 X-ASR 480 ms 标点版目录。");
-            IsPrimaryButtonEnabled = Download.IsEnabled = Import.IsEnabled = LocalFolder.IsEnabled = UseDefault.IsEnabled = false;
+            HorizonDownload.IsEnabled = HorizonImport.IsEnabled = IsPrimaryButtonEnabled = Download.IsEnabled =
+                Import.IsEnabled = LocalFolder.IsEnabled = UseDefault.IsEnabled = false;
             await Task.Run(() => ModelStore.Verify(path));
             SelectDirectory(path);
         }
         catch (Exception ex) { Message(ex.Message); }
-        finally { Download.IsEnabled = true; ModelInfo(); }
+        finally { Download.IsEnabled = true; HorizonInfo(); ModelInfo(); }
     }
 
     private void SelectDirectory(string path)
@@ -146,6 +200,7 @@ public sealed partial class SettingsDialog : ContentDialog
     private async Task Install(string? archive)
     {
         Notice.IsOpen = false;
+        HorizonDownload.IsEnabled = HorizonImport.IsEnabled = false;
         IsPrimaryButtonEnabled = Import.IsEnabled = LocalFolder.IsEnabled = UseDefault.IsEnabled = false;
         Download.Content = "取消安装";
         Progress.Value = 0;
@@ -168,7 +223,7 @@ public sealed partial class SettingsDialog : ContentDialog
         }
         catch (OperationCanceledException) { Message(cancel.IsCancellationRequested ? "已取消安装。" : "下载超时，可重试或导入压缩包。"); }
         catch (Exception ex) { Message("安装失败，可重试或导入官方压缩包。" + ex.Message); }
-        finally { installation = null; ModelInfo(); }
+        finally { installation = null; HorizonInfo(); ModelInfo(); }
     }
 
     private void Dialog_Closing(ContentDialog sender, ContentDialogClosingEventArgs args)
@@ -205,6 +260,7 @@ public sealed partial class SettingsDialog : ContentDialog
                 Theme = (AppTheme)ThemeChoice.SelectedIndex,
                 Keywords = Words.Text.Trim(), Notify = Notifications.IsOn, Review = Cloud.IsOn,
                 EventThreshold = double.IsNaN(EventThreshold.Value) ? 75 : (int)Math.Clamp(Math.Round(EventThreshold.Value), 1, 100),
+                ContextSeconds = double.IsNaN(ContextSeconds.Value) ? 40 : (int)Math.Clamp(Math.Round(ContextSeconds.Value), 0, 120),
                 ShowTranscriptScores = ShowTranscriptScores.IsOn,
                 Threshold = double.IsNaN(Threshold.Value) ? 75 : (int)Math.Clamp(Threshold.Value, 1, 99),
                 Model = ModelName.Text.Trim(), Endpoint = address

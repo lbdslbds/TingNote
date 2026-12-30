@@ -150,12 +150,8 @@ public sealed partial class MainPage : Page
         if (selected is null) { UpdateWelcome(); return; }
         Title.Text = selected.Title;
         Metadata.Text = $"{selected.Started:yyyy年M月d日  HH:mm}   ·   {(selected.Group == "" ? "未分组" : selected.Group)}";
-        Segment? prior = null;
         foreach (var part in selected.Segments)
-        {
-            Lines.Items.Add(new LineItem(part, prefs.TranscriptThreshold, scores: Events.Estimate(part, prior)));
-            prior = part;
-        }
+            Lines.Items.Add(new LineItem(part, prefs.TranscriptThreshold, scores: Events.VisibleScores(part, prefs.EventThreshold)));
         foreach (var alert in selected.Alerts) Alerts.Items.Add(FormatAlert(alert));
         Summary.Text = selected.Summary;
         Tabs.SelectedItem = TextTab;
@@ -202,6 +198,7 @@ public sealed partial class MainPage : Page
         ConvertAudio.Content = available ? "转写此录音" : "设置转写模型";
         AlertTab.Text = Alerts.Items.Count == 0 ? "提醒" : $"提醒 {Alerts.Items.Count}";
         AlertHint.Visibility = Visible(Alerts.Items.Count == 0);
+        AnalyzeEvents.Visibility = Visible(!Busy && hasText);
         SummaryPrompt.Visibility = Visible(!hasSummary);
         SummaryHint.Text = transcribing ? "结束录音后可以生成摘要。" :
             !hasText ? "请先完成转写。" : "使用 DeepSeek 整理要点、决定和待办事项。";
@@ -215,6 +212,7 @@ public sealed partial class MainPage : Page
     {
         if (Busy || settingsOpen) return;
         int previousThreshold = prefs.TranscriptThreshold;
+        int previousEventThreshold = prefs.EventThreshold;
         var dialog = new SettingsDialog(prefs, models, library, () => Notify("测试通知", "听记的 Windows 提醒已就绪。"))
             { XamlRoot = XamlRoot, RequestedTheme = ActualTheme };
         settingsOpen = true;
@@ -231,6 +229,8 @@ public sealed partial class MainPage : Page
         // Keep the current tab, scroll position and player intact when returning from settings.
         if (prefs.TranscriptThreshold != previousThreshold)
             foreach (LineItem line in Lines.Items) line.UpdateThreshold(prefs.TranscriptThreshold);
+        if (prefs.EventThreshold != previousEventThreshold && current is not null)
+            for (int i = 0; i < current.Segments.Count; i++) UpdateEventLine(i, current.Segments[i]);
         if (current is null) UpdateWelcome();
         else if (current.Segments.Count == 0) UpdatePanels();
         PrepareModel();

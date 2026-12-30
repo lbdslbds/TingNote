@@ -11,20 +11,34 @@ public sealed record EventScore(Kind Kind, int Percent)
         new(time, Events.Title(Kind), reviewed, Kind == Kind.Keyword ? null : Percent);
 }
 
-public sealed record EventResult(IReadOnlyDictionary<Kind, int> Scores, IReadOnlyList<EventScore> Alerts, Kind? Review);
+public sealed record EventResult(IReadOnlyList<EventScore> Alerts, Kind? Review);
+
+// Construct the exact same input for streaming, recording replay and
+// transcription. A draft can replace itself but never enters history.
+public sealed class ActivityContext(Preferences prefs)
+{
+    private readonly Queue<Segment> history = new();
+
+    public string Push(Recognition update)
+    {
+        var part = update.Sentence;
+        while (history.TryPeek(out var first) && (part.Time - first.Time > prefs.ContextWindow ||
+            part.Time < first.Time || prefs.ContextWindow == 0)) history.Dequeue();
+        string text = history.Count == 0 ? part.Text :
+            string.Join('\n', history.Select(s => s.Text).Append(part.Text));
+        if (update.Final) history.Enqueue(part);
+        return text;
+    }
+}
 
 public sealed partial class Events(Preferences prefs)
 {
     private readonly Dictionary<Kind, double> last = [];
+    private readonly HashSet<Kind> active = [], stable = [];
+    private bool keywordDraft;
+    private double? previous;
     private readonly string[] keywords = prefs.Keywords.Split([',', '，', ';', '；', '、', '\n'],
         StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Normalize).ToArray();
-    private Segment? priorSentence;
-    private readonly HashSet<Kind> stable = [];
-    private readonly HashSet<Kind> sent = [];
-
-    // Ordered evidence levels for the need to act now. These are not ASR
-    // probabilities or calibrated frequencies. Keep the levels documented.
-    private const int Mention = 40, Activity = 65, ShortCall = 80, WithDetails = 90, Instruction = 95;
 
     public static string Title(Kind kind) => kind switch
     {
@@ -38,70 +52,43 @@ public sealed partial class Events(Preferences prefs)
         Kind.Homework => "作业", Kind.Keyword => "关注词", _ => ""
     };
 
-    [GeneratedRegex(@"不用|不必|无需|不需要|不要|今天不|不会|取消|不再|没有(?:作业|签到|点名)|不(?:布置|点名|签到|留作业)|上次|举例|比如|例如|假如|假设|签到系统|点名系统|已经(?!开始)|昨天|上节课|\b(?:no|not|don't|won't|already|yesterday|for example)\b")]
-    private static partial Regex Negative();
-    [GeneratedRegex(@"(?:请|开始|大家|现在|尽快|抓紧|同学们|先|扫码|记得|赶紧|马上).{0,8}(?:签到|签个到|打卡|签一下到)|签到(?:码|开始|马上|还剩)|(?:please|everyone|now).{0,12}(?:sign|check) in|(?:sign|check) in now")]
-    private static partial Regex CheckIn();
-    [GeneratedRegex(@"签到|签个到|签一下到|打卡|考勤码|\b(?:sign|check) in\b")]
-    private static partial Regex CheckInHint();
-    [GeneratedRegex(@"(?:签到|打卡).{0,4}(?:结束|截止了|过了|完成了|取消)|签过到|已签到|签到完了|(?:如何|怎么|演示|教程|明天|下次|如果).{0,12}(?:签到|打卡)")]
-    private static partial Regex InactiveCheckIn();
-    [GeneratedRegex(@"二维码|扫码|扫一扫|考勤码|指定地点|位置签到|手势签到|限时\d+|qr code")]
-    private static partial Regex CheckInDetail();
-    [GeneratedRegex(@"(?:开始|现在|我来|下面|准备|随机|先|接下来).{0,6}(?:点名|点个名|查出勤|点一下名|检查出勤)|(?:听到|念到|叫到).{0,6}(?:姓名|名字|学号)|^点名$|(?:take|taking|call) (?:the )?(?:roll|attendance)")]
-    private static partial Regex Roll();
-    [GeneratedRegex(@"(?:请|哪位|这位|那位|找一位|有没|谁|你来|你能|同学来).{0,12}(?:回答|解释|讲讲|说说|说一下|上台|试试|解答)|(?:现在|开始|随机).{0,5}(?:提问|抽问)|(?:who (?:can|wants to|would like to)|(?:can|could) (?:someone|you|anyone)) (?:answer|explain|solve|read|try)")]
-    private static partial Regex Question();
-    [GeneratedRegex(@"(?:布置|留|安排).{0,6}(?:作业|课后练习|课后任务)|(?:今天|本周|这次|课后|这周)(?:的)?作业(?:是|有|为|要|请|要求)|(?:课后|回家|下次课前|下周前).{0,10}(?:完成|提交|写完|做完|交作业)|(?:作业|报告).{0,10}(?:截止|之前交|前提交)|for homework|(?:your|today.s) (?:homework|assignment) (?:is|will|must)|(?:submit|hand in|turn in) your (?:assignment|homework)")]
-    private static partial Regex Homework();
     [GeneratedRegex(@"(?<=[\u3400-\u9fff])\s+|\s+(?=[\u3400-\u9fff])")]
     private static partial Regex Spaces();
-
     private static string Normalize(string text) =>
         Spaces().Replace(text.Normalize(NormalizationForm.FormKC).ToLowerInvariant(), "");
 
-    // The same estimates drive live alerts, retranscription and historical
-    // captions. Only the immediately preceding short utterance can add context.
-    public static Dictionary<Kind, int> Estimate(Segment sentence, Segment? prior = null)
+    private bool Personal(Segment part)
     {
-        var text = Normalize(sentence.Text);
-        Dictionary<Kind, int> scores = [];
-        void Rate(Kind kind, int value) => scores[kind] = Math.Max(value, scores.GetValueOrDefault(kind));
-        foreach (string part in text.Split(['。','？','！','；',';','?','!','.', '\n'], StringSplitOptions.TrimEntries))
-        {
-            if (part.Length == 0 || Negative().IsMatch(part)) continue;
-            if (!InactiveCheckIn().IsMatch(part))
-            {
-                bool hint = CheckInHint().IsMatch(part), details = CheckInDetail().IsMatch(part);
-                if (CheckIn().IsMatch(part)) Rate(Kind.CheckIn, Instruction);
-                else if (hint && details) Rate(Kind.CheckIn, WithDetails);
-                else if (part.TrimEnd(',', '，') is "签到" or "打卡" or "签个到" or "签一下到")
-                    Rate(Kind.CheckIn, ShortCall);
-                else if (hint) Rate(Kind.CheckIn, part.Contains("活动") ? Activity : Mention);
-
-                if ((hint || details) && part.Length <= 24 && prior is { Text.Length: <= 24 } &&
-                    sentence.Time - prior.Time is > 0 and <= 8)
-                {
-                    var before = Normalize(prior.Text);
-                    if (!Negative().IsMatch(before) && !InactiveCheckIn().IsMatch(before) &&
-                        ((details && CheckInHint().IsMatch(before)) || (hint && CheckInDetail().IsMatch(before))))
-                        Rate(Kind.CheckIn, WithDetails);
-                }
-            }
-            void Consider(Kind kind, Regex rule, params ReadOnlySpan<string> hints)
-            {
-                if (rule.IsMatch(part)) Rate(kind, Instruction);
-                else
-                    foreach (string hint in hints)
-                        if (part.Contains(hint, StringComparison.Ordinal)) { Rate(kind, Mention); break; }
-            }
-            Consider(Kind.Roll, Roll(), "点名", "点个名", "出勤", "attendance", "roll call");
-            Consider(Kind.Question, Question(), "回答", "谁来", "哪位", "谁能", "提问", "who can", "volunteer");
-            Consider(Kind.Homework, Homework(), "作业", "课后", "提交", "homework", "assignment");
-        }
-        if (sentence.ReviewedEvent is { } review) scores[review.Kind] = review.Percent;
-        return scores;
+        if (keywords.Length == 0) return false;
+        string normalized = Normalize(part.Text);
+        return keywords.Any(k => normalized.Contains(k, StringComparison.Ordinal));
     }
+
+    public Alert? Keyword(Segment part, bool final = true)
+    {
+        bool matched = Personal(part);
+        bool ready = final || keywordDraft;
+        keywordDraft = !final && matched;
+        if (!ready || !matched || CoolingDown(Kind.Keyword, part.Time)) return null;
+        last[Kind.Keyword] = part.Time;
+        return new Alert(part.Time, Title(Kind.Keyword), false);
+    }
+
+    // Keep the underlying continuous probabilities. Compare before rounding.
+    // Only display positive predictions or ones the user wants to be alerted to.
+    public static Dictionary<Kind, int> VisibleScores(Segment part, int threshold = 75)
+    {
+        Dictionary<Kind, int> result = [];
+        if (part.Activities is { } model)
+            foreach (var (kind, p) in model.All())
+                if (p >= .5 || p * 100 >= threshold) result[kind] = Percent(p);
+        if (part.ReviewedEvent is { } reviewed) result[reviewed.Kind] = reviewed.Percent;
+        return result;
+    }
+
+    // Truncate, so a below-threshold score never appears to reach the
+    // threshold, and changing the user's setting cannot change the score.
+    private static int Percent(double p) => (int)Math.Floor(p * 100);
 
     private bool CoolingDown(Kind kind, double now)
     {
@@ -109,51 +96,51 @@ public sealed partial class Events(Preferences prefs)
         return last.TryGetValue(kind, out double prior) && now - prior < seconds;
     }
 
-    // A pending, declined or rate-limited review must not silence a later instruction.
     public bool TryAcceptReview(EventScore score, double now)
     {
         if (!prefs.Review || score.Kind is Kind.None or Kind.Keyword ||
-            score.Percent < prefs.EventThreshold || CoolingDown(score.Kind, now)) return false;
+            score.Percent < prefs.EventThreshold || CoolingDown(score.Kind, now) || active.Contains(score.Kind)) return false;
         last[score.Kind] = now;
         return true;
     }
 
-    public EventResult Evaluate(Recognition update, double now)
+    // Never use a transcription confidence, a text match or a prior local
+    // rule score to infer a classroom action. Missing model = no prediction.
+    public EventResult Evaluate(Recognition update)
     {
-        var sentence = update.Sentence;
-        var scores = Estimate(sentence, priorSentence);
-        var normalized = keywords.Length == 0 ? "" : Normalize(sentence.Text);
-        bool personal = keywords.Any(k => normalized.Contains(k, StringComparison.Ordinal));
-        if (personal) scores[Kind.Keyword] = 100; // Exact user-specified text match, not an inferred event.
+        var part = update.Sentence;
         List<EventScore> alerts = [];
         Kind? review = null;
-        foreach (var (kind, percent) in scores)
+        double candidate = 0;
+        if (part.Activities is not { } model) return new(alerts, null);
+        if (previous is double time && part.Time - time > prefs.ContextWindow)
         {
-            if (sent.Contains(kind) || CoolingDown(kind, now)) continue;
-            if (percent < prefs.EventThreshold)
+            active.Clear();
+            stable.Clear();
+        }
+        previous = part.Time;
+        foreach (var (kind, probability) in model.All())
+        {
+            // Assignment instructions are often qualified later in the same
+            // sentence. Only time-sensitive actions can alert on a draft.
+            if (kind == Kind.Homework && !update.Final) continue;
+            bool positive = probability * 100 >= prefs.EventThreshold;
+            bool repeated = stable.Contains(kind);
+            if (positive && !update.Final) stable.Add(kind);
+            else stable.Remove(kind);
+            if (!positive && update.Final) active.Remove(kind);
+            if (active.Contains(kind) || CoolingDown(kind, part.Time)) continue;
+            if (!positive)
             {
-                if (prefs.Review && update.Final && !personal && percent < WithDetails &&
-                    (review is null || percent > scores[review.Value])) review = kind;
+                if (prefs.Review && update.Final && probability >= .5 && probability > candidate && !Personal(part))
+                    (review, candidate) = (kind, probability);
                 continue;
             }
-            if (!update.Final && (percent < Instruction || !stable.Contains(kind))) continue;
-            alerts.Add(new(kind, percent));
-            sent.Add(kind);
-            last[kind] = now;
+            if (!update.Final && !repeated) continue;
+            alerts.Add(new(kind, Percent(probability)));
+            last[kind] = part.Time;
+            active.Add(kind);
         }
-        stable.Clear();
-        if (update.Final)
-        {
-            priorSentence = sentence;
-            sent.Clear();
-        }
-        else
-        {
-            // Ambiguous mentions can acquire a negation as the sentence grows.
-            foreach (var (kind, percent) in scores)
-                if (percent >= Instruction && percent >= prefs.EventThreshold) stable.Add(kind);
-        }
-        scores.Remove(Kind.Keyword);
-        return new(scores, alerts, review);
+        return new(alerts, review);
     }
 }

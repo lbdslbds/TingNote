@@ -9,5 +9,6 @@
 - [OnnxSharp](https://github.com/nietras/OnnxSharp) — nietras, MIT. Used to specialize the X-ASR graph for a single stream.
 - [Google.Protobuf](https://github.com/protocolbuffers/protobuf) — Google, BSD-3-Clause.
 - [X-ASR](https://github.com/Gilgamesh-J/X-ASR) — optional speech model downloaded separately from the [sherpa-onnx release](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html). No model weights are included in the portable application.
+- [Horizon Labs multilingual-zeroshot-small](https://huggingface.co/Horizon-Labs/multilingual-zeroshot-small/tree/414e20d3dcea7913b217342cb7913bfde65a6537) — optional, separately installed local classifier and tokenizer. Copyright 2026 Horizon Labs, Apache-2.0. Derived from mmBERT-small (MIT). See the upstream [license](https://huggingface.co/Horizon-Labs/multilingual-zeroshot-small/blob/414e20d3dcea7913b217342cb7913bfde65a6537/LICENSE) and [notice](https://huggingface.co/Horizon-Labs/multilingual-zeroshot-small/blob/414e20d3dcea7913b217342cb7913bfde65a6537/NOTICE).
 
 DeepSeek is an optional hosted service. The configured service's terms apply to requests.

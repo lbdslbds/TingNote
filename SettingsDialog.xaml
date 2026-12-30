@@ -37,9 +37,26 @@
                     </StackPanel>
                 </Border>
                 <TextBlock Text="课堂提醒" Style="{StaticResource SectionTitle}" Margin="0,5,0,0" />
-                <NumberBox x:Name="EventThreshold" Header="事件提醒阈值（%）" Minimum="1" Maximum="100"
-                           SpinButtonPlacementMode="Inline" AutomationProperties.Name="事件提醒阈值（%）" />
-                <TextBlock Text="签到、点名、提问和作业达到阈值时提醒。本机按措辞和相邻语句分档估计，最高 95%。调低阈值会增加提醒，也可能增加误报。" Style="{StaticResource Hint}" />
+                <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="14">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Horizon Small  ·  本地事件识别" FontWeight="SemiBold" />
+                        <TextBlock x:Name="HorizonHint" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                        <ProgressBar x:Name="HorizonProgress" Visibility="Collapsed" AutomationProperties.Name="课堂模型安装进度" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="HorizonDownload" Click="HorizonDownload_Click" Content="下载课堂模型" />
+                            <Button x:Name="HorizonImport" Click="HorizonImport_Click" Content="从本地目录导入" />
+                        </StackPanel>
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                            <NumberBox x:Name="ContextSeconds" Header="上下文（秒）" Minimum="0" Maximum="120"
+                                       SpinButtonPlacementMode="Inline" AutomationProperties.Name="上下文（秒）" />
+                            <NumberBox x:Name="EventThreshold" Grid.Column="1" Header="事件提醒阈值（%）" Minimum="1" Maximum="100"
+                                       SpinButtonPlacementMode="Inline" AutomationProperties.Name="事件提醒阈值（%）" />
+                        </Grid>
+                        <TextBlock Text="签到、点名、提问和布置作业分别评分。默认回看 40 秒，可设 0–120 秒。0 只看当前句，过长时优先保留最近的内容。" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                        <TextBlock Text="达到阈值时提醒。更改后适用于新录音，旧录音可在「提醒」页重新识别。" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
                 <Grid ColumnDefinitions="*,Auto">
                     <ToggleSwitch x:Name="Notifications" Header="Windows 通知" OnContent="开启" OffContent="关闭" />
                     <Button Grid.Column="1" Content="测试通知" Click="Test_Click" VerticalAlignment="Bottom" />

@@ -11,6 +11,11 @@ static void Check(bool passed, string name)
 }
 
 var root = Path.Combine(Path.GetTempPath(), "TingNoteTests-" + Guid.NewGuid().ToString("N"));
+if (args is ["--check-horizon", var horizon, ..])
+{
+    HorizonChecks.Run(Path.GetFullPath(horizon), args[2..], Check);
+    return;
+}
 if (args is ["--check-failover", var failoverFolder, var sampleFile])
 {
     await DeviceChecks.WithAudio(Path.GetFullPath(failoverFolder), sampleFile, Check);
@@ -125,7 +130,8 @@ try
     var before = new FileInfo(Path.ChangeExtension(library.Audio(active), ".json")).Length;
     string journal = Path.ChangeExtension(library.Audio(active), ".jsonl");
     long size = new FileInfo(journal).Length;
-    var revision = active.Segments[1] with { ReviewedEvent = new EventScore(Kind.CheckIn, 84) };
+    var revision = active.Segments[1] with { ReviewedEvent = new EventScore(Kind.CheckIn, 84),
+        Activities = new(.6471, .114, .338, .9842) };
     active.Segments[1] = revision;
     library.Append(active, revision, replaceIndex: 1);
     var alert = revision.ReviewedEvent.ToAlert(3, reviewed: true);
@@ -139,7 +145,7 @@ try
         recovered.Alerts.SequenceEqual(active.Alerts) && size < new FileInfo(journal).Length &&
         before == new FileInfo(Path.ChangeExtension(library.Audio(active), ".json")).Length,
         "录音只追加新内容，异常中断时恢复完整句、提醒和暂停时间，忽略残缺尾行");
-    Check(recovered.Segments[1] is { Confidence: .94, ReviewedEvent.Percent: 84 } &&
+    Check(recovered.Segments[1] is { Confidence: .94, ReviewedEvent.Percent: 84, Activities.Homework: .9842 } &&
         recovered.Alerts.Single().EventConfidence == 84, "复核修订原句并保留独立的转写分数和提醒分数");
     library.Save(active);
     Check(!File.Exists(journal) && library.LoadNotes().Single().Segments.SequenceEqual(active.Segments),
@@ -150,7 +156,7 @@ try
         live.Receive(new(new(i + 5, "同一句", .85), false));
         live.Receive(new(new(i + 5, "同一句", .85), true));
     }
-    live.Complete();
+    Check(live.PendingFinal is null, "已经定稿不重复补写");
     Check(rows.Count == 10002 && active.Segments.Count == rows.Count && firstRow == rows[0] && changes == 2,
         "一万句只保留每句一行，重复说相同内容仍分别记录，历史行不再刷新");
     Check(Note.Clock(3.7) == "00:03" && Note.Clock(59.99) == "00:59" && Note.Clock(60) == "01:00"
