@@ -184,17 +184,20 @@
                         </Button>
                     </Grid>
                     <Grid Grid.Row="2" Margin="0,14,0,8">
-                        <Grid x:Name="TextPanel" RowDefinitions="*,Auto">
+                        <Grid x:Name="TextPanel">
                             <ListView x:Name="Lines" SelectionMode="None" AutomationProperties.Name="转写内容"
                                       ItemContainerStyle="{StaticResource StretchItem}" Margin="-10,0">
+                                <ListView.ItemContainerTransitions>
+                                    <TransitionCollection />
+                                </ListView.ItemContainerTransitions>
                                 <ListView.ItemTemplate>
                                     <DataTemplate x:DataType="local:LineItem">
                                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
                                             <StackPanel Spacing="4" MinWidth="60" Margin="0,4,0,0">
-                                                <TextBlock Text="{x:Bind Stamp, Mode=OneTime}" Style="{StaticResource Hint}" FontFamily="Consolas" />
-                                                <TextBlock Text="{x:Bind Score, Mode=OneTime}" FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                                                <TextBlock Text="{x:Bind Stamp, Mode=OneWay}" Style="{StaticResource Hint}" FontFamily="Consolas" />
+                                                <TextBlock Text="{x:Bind Score, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
                                             </StackPanel>
-                                            <TextBlock Grid.Column="1" Text="{x:Bind Text, Mode=OneTime}" TextWrapping="Wrap" FontSize="17"
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Text, Mode=OneWay}" TextWrapping="Wrap" FontSize="17"
                                                        LineHeight="28" IsTextSelectionEnabled="True" />
                                         </Grid>
                                     </DataTemplate>
@@ -204,8 +207,6 @@
                                 <TextBlock x:Name="TextHint" Style="{StaticResource Hint}" TextAlignment="Center" />
                                 <Button x:Name="ConvertAudio" Content="转写此录音" Click="Transcribe_Click" HorizontalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Grid.Row="1" x:Name="Partial" TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis"
-                                       FontSize="17" LineHeight="27" Margin="0,8" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                         </Grid>
                         <Grid x:Name="AlertPanel" Visibility="Collapsed">
                             <ListView x:Name="Alerts" SelectionMode="None" AutomationProperties.Name="事件记录" />
@@ -229,20 +230,21 @@
                     </Grid>
                     <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Padding="0,14,0,0">
                         <Grid>
-                            <Grid x:Name="Live" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="12" Visibility="Collapsed">
-                                <Ellipse x:Name="RecordingDot" Width="10" Height="10" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
-                                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                            <Grid x:Name="Live" RowDefinitions="Auto,Auto" RowSpacing="13"
+                                  ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="12" Visibility="Collapsed">
+                                <local:RecordingWaveform x:Name="Waveform" Grid.ColumnSpan="5" AutomationProperties.Name="实时录音波形" />
+                                <Ellipse x:Name="RecordingDot" Grid.Row="1" Width="10" Height="10" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
+                                <StackPanel Grid.Row="1" Grid.Column="1" Spacing="3" VerticalAlignment="Center">
                                     <TextBlock x:Name="Elapsed" Text="00:00" FontSize="20" FontFamily="Consolas" />
                                     <TextBlock x:Name="LiveState" Style="{StaticResource Hint}" />
                                 </StackPanel>
-                                <ProgressBar x:Name="Meter" Grid.Column="2" VerticalAlignment="Center" AutomationProperties.Name="麦克风音量" />
-                                <Button x:Name="Pause" Grid.Column="3" Click="Pause_Click" Height="42" Padding="14,8" AutomationProperties.Name="暂停录音">
+                                <Button x:Name="Pause" Grid.Row="1" Grid.Column="3" Click="Pause_Click" Height="42" Padding="14,8" AutomationProperties.Name="暂停录音">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <FontIcon x:Name="PauseIcon" Glyph="&#xE769;" FontSize="14" />
                                         <TextBlock x:Name="PauseLabel" Text="暂停" />
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="Stop" Grid.Column="4" Click="Stop_Click" Height="42" Padding="16,8" Style="{StaticResource AccentButtonStyle}">
+                                <Button x:Name="Stop" Grid.Row="1" Grid.Column="4" Click="Stop_Click" Height="42" Padding="16,8" Style="{StaticResource AccentButtonStyle}">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <FontIcon Glyph="&#xE71A;" FontSize="13" />
                                         <TextBlock Text="结束录音" />
@@ -254,8 +256,12 @@
                                     <FontIcon x:Name="PlayIcon" Glyph="&#xE768;" FontSize="15" />
                                 </Button>
                                 <TextBlock x:Name="Position" Grid.Column="1" Text="00:00" FontFamily="Consolas" VerticalAlignment="Center" />
-                                <Slider x:Name="Seek" Grid.Column="2" StepFrequency="0.1" AutomationProperties.Name="播放进度"
-                                        VerticalAlignment="Center" ValueChanged="Seek_Changed" />
+                                <Slider x:Name="Seek" Grid.Column="2" StepFrequency="0.1" SmallChange="0.1" AutomationProperties.Name="播放进度"
+                                        VerticalAlignment="Center" UseSystemFocusVisuals="False" ValueChanged="Seek_Changed">
+                                    <Slider.ThumbToolTipValueConverter>
+                                        <local:PlaybackTimeConverter />
+                                    </Slider.ThumbToolTipValueConverter>
+                                </Slider>
                                 <TextBlock x:Name="Total" Grid.Column="3" FontFamily="Consolas" VerticalAlignment="Center" />
                             </Grid>
                         </Grid>

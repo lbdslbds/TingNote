@@ -35,6 +35,9 @@ jobs:
             artifacts/check/TingNote.Tests.exe
             artifacts/check/onnxruntime.dll
             artifacts/check/sherpa-onnx-c-api.dll
+            artifacts/check/openvino*.dll
+            artifacts/check/tbb*.dll
+            artifacts/check/notices/**
           if-no-files-found: error
 
   portable:

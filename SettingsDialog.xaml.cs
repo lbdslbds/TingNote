@@ -19,6 +19,12 @@ public sealed partial class SettingsDialog : ContentDialog
         this.library = library;
         this.test = test;
         Value = current;
+        ThemeChoice.SelectedIndex = Enum.IsDefined(current.Theme) ? (int)current.Theme : 0;
+        ThemeChoice.SelectionChanged += (_, _) =>
+        {
+            if (ThemeChoice.SelectedIndex >= 0)
+                RequestedTheme = App.Shell.ApplyTheme((AppTheme)ThemeChoice.SelectedIndex);
+        };
         Address.Text = current.Endpoint;
         ModelName.Text = current.Model;
         bool hasKey = current.GetKey().Length > 0;
@@ -31,7 +37,7 @@ public sealed partial class SettingsDialog : ContentDialog
         ModelInfo();
     }
 
-    private void ModelInfo()
+    private async void ModelInfo()
     {
         var path = store.Resolve(Value);
         bool external = Value.ModelDirectory.Length > 0;
@@ -45,6 +51,15 @@ public sealed partial class SettingsDialog : ContentDialog
         Download.Content = store.Installed ? "重新下载" : "下载模型";
         Progress.Visibility = Visibility.Collapsed;
         Import.IsEnabled = IsPrimaryButtonEnabled = true;
+        bool available = ModelStore.Available(path);
+        DeviceHint.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        if (!available) return;
+        var preparation = store.PrepareAsync(path);
+        DeviceHint.Text = "正在准备 Intel NPU，首次编译可能需要几分钟。此时可用 CPU 转写。";
+        var acceleration = await preparation;
+        if (store.Resolve(Value) != path || installation is not null) return;
+        DeviceHint.Text = acceleration.Ready ? "Intel NPU 已就绪，编码器使用 NPU，解码使用 CPU。" : "NPU 不可用，将使用 CPU 转写。";
+        ToolTipService.SetToolTip(DeviceHint, acceleration.Detail);
     }
 
     private async void LocalFolder_Click(object sender, RoutedEventArgs e)
@@ -71,6 +86,7 @@ public sealed partial class SettingsDialog : ContentDialog
         var next = Value with { ModelDirectory = path };
         library.Save(next);
         Value = next;
+        if (ModelStore.Available(store.Resolve(Value))) _ = store.PrepareAsync(store.Resolve(Value), retry: true);
         ModelInfo();
         Message(path.Length == 0 ? "已切换到默认模型目录。" : "已直接使用本地模型，原文件保持不变。", true);
     }
@@ -112,6 +128,7 @@ public sealed partial class SettingsDialog : ContentDialog
         IsPrimaryButtonEnabled = Import.IsEnabled = LocalFolder.IsEnabled = UseDefault.IsEnabled = false;
         Download.Content = "取消安装";
         Progress.Value = 0;
+        DeviceHint.Visibility = Visibility.Collapsed;
         Progress.Visibility = Visibility.Visible;
         ModelHint.Text = "正在校验模型来源…";
         using var cancel = new CancellationTokenSource();
@@ -164,6 +181,7 @@ public sealed partial class SettingsDialog : ContentDialog
             if (string.IsNullOrWhiteSpace(ModelName.Text)) throw new InvalidOperationException("请填写模型名称。");
             var next = (Value with
             {
+                Theme = (AppTheme)ThemeChoice.SelectedIndex,
                 Keywords = Words.Text.Trim(), Notify = Notifications.IsOn, Review = Cloud.IsOn,
                 Threshold = double.IsNaN(Threshold.Value) ? 75 : (int)Math.Clamp(Threshold.Value, 1, 99),
                 Model = ModelName.Text.Trim(), Endpoint = address

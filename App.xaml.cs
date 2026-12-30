@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using System.IO.MemoryMappedFiles;
+using System.Runtime.InteropServices;
 
 namespace TingNote;
 
@@ -9,6 +11,12 @@ public partial class App : Application
     internal static string? DataPath { get; } = Environment.GetEnvironmentVariable("TINGNOTE_DATA_DIR") is { Length: > 2 } path &&
         Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\") ? path : null;
     private Mutex? instance;
+    private MemoryMappedFile? owner;
+    private EventWaitHandle? reopen;
+    private RegisteredWaitHandle? reopenListener;
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
 
     public App()
     {
@@ -33,29 +41,40 @@ public partial class App : Application
     {
         var suffix = DataPath is null ? "" : "-" + Convert.ToHexString(
             System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(DataPath).ToUpperInvariant())));
-        instance = new Mutex(true, @"Local\TingNote-5064CB90-C62C-47EE-879B-D455E6CD6A83" + suffix, out bool first);
+        string name = @"Local\TingNote-5064CB90-C62C-47EE-879B-D455E6CD6A83" + suffix;
+        // Create the signal before electing the owner so a second click during startup is retained.
+        reopen = new EventWaitHandle(false, EventResetMode.AutoReset, name + "-Reopen");
+        owner = MemoryMappedFile.CreateOrOpen(name + "-Owner", sizeof(int));
+        using var pid = owner.CreateViewAccessor(0, sizeof(int));
+        instance = new Mutex(false, name, out bool first);
         if (!first)
         {
-            foreach (var item in System.Diagnostics.Process.GetProcessesByName("TingNote"))
-                using (item)
-                    if (item.Id != Environment.ProcessId && item.MainWindowHandle != 0)
-                    {
-                        if (IsIconic(item.MainWindowHandle)) ShowWindow(item.MainWindowHandle, 9);
-                        SetForegroundWindow(item.MainWindowHandle);
-                        break;
-                    }
+            // The user launched this process. Transfer its foreground permission before waking the original UI.
+            int primary = pid.ReadInt32(0);
+            if (primary > 0) AllowSetForegroundWindow(primary);
+            reopen.Set();
+            reopen.Dispose();
+            owner.Dispose();
+            instance.Dispose();
             Exit();
             return;
         }
+        pid.Write(0, Environment.ProcessId);
         try
         {
             Shell = new MainWindow();
+            var queue = Shell.DispatcherQueue;
+            reopenListener = ThreadPool.RegisterWaitForSingleObject(reopen,
+                (_, _) => queue.TryEnqueue(Shell.ShowAlreadyRunning), null, Timeout.Infinite, false);
+            Shell.Closed += (_, _) =>
+            {
+                reopenListener.Unregister(null);
+                reopen.Dispose();
+                owner.Dispose();
+                instance.Dispose();
+            };
             Shell.Activate();
         }
         catch (Exception ex) { RecordFailure(ex); throw; }
     }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd, int command);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
 }

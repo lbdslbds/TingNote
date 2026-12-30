@@ -11,14 +11,185 @@ public sealed record Recognition(Segment Sentence, bool Final);
 public sealed class StreamingAsr : IDisposable
 {
     public const int Rate = 16000;
+    private readonly string directory;
+    private readonly Action<Recognition> deliver;
+    private readonly Action<Acceleration>? status;
+    private Task<Acceleration>? pending;
+    private CpuTransducer? cpu;
+    private NpuTransducer? npu;
+    private short[]? replay;
+    private long samples, replayStart;
+    private bool finished;
+
+    public StreamingAsr(string directory, Action<Recognition> deliver,
+        Task<Acceleration>? preparation = null, Action<Acceleration>? status = null)
+    {
+        ModelStore.Verify(directory);
+        this.directory = directory;
+        this.deliver = deliver;
+        this.status = status;
+        pending = preparation;
+        if (preparation is { IsCompleted: false })
+        {
+            StartCpu(0, "正在准备 NPU，暂用 CPU");
+            return;
+        }
+        SelectBackend();
+    }
+
+    private void SelectBackend()
+    {
+        var result = pending?.GetAwaiter().GetResult();
+        pending = null;
+        if (result is not { Ready: false })
+        {
+            try
+            {
+                npu = new NpuTransducer(directory);
+                if (samples > 0) npu.Reset(samples);
+            }
+            catch (Exception ex)
+            {
+                npu?.Dispose();
+                npu = null;
+                result = new(false, "NPU 初始化失败，使用 CPU。" + ex.Message);
+            }
+        }
+        if (npu is null)
+        {
+            StartCpu(samples, result!.Detail);
+            return;
+        }
+        cpu?.Dispose();
+        cpu = null;
+        replayStart = samples;
+        // Only the current utterance (24 s limit) and encoder lookahead are
+        // needed to recover from a device loss without duplicating final lines.
+        replay = new short[25 * Rate];
+        status?.Invoke(new(true, "Intel NPU 编码，CPU 解码"));
+    }
+
+    private void StartCpu(long offset, string reason)
+    {
+        cpu ??= new CpuTransducer(directory, deliver, offset);
+        status?.Invoke(new(false, reason));
+    }
+
+    public void Accept(ReadOnlySpan<byte> pcm)
+    {
+        ObjectDisposedException.ThrowIf(finished, this);
+        var input = MemoryMarshal.Cast<byte, short>(pcm);
+        while (!input.IsEmpty)
+        {
+            var chunk = input[..Math.Min(input.Length, 1280)];
+            input = input[chunk.Length..];
+            if (cpu is not null)
+            {
+                cpu.Accept(chunk);
+                samples += chunk.Length;
+                if (pending is { IsCompleted: true } && cpu.Boundary)
+                {
+                    // Flush buffered lookahead before changing devices.
+                    if (pending.Result.Ready) cpu.Break();
+                    SelectBackend();
+                }
+                continue;
+            }
+            chunk.CopyTo(replay.AsSpan((int)(samples - replayStart)));
+            samples += chunk.Length;
+            try
+            {
+                npu!.Accept(chunk, deliver);
+                long committed = npu.CommittedSamples;
+                if (committed > replayStart)
+                {
+                    replay.AsSpan((int)(committed - replayStart), (int)(samples - committed)).CopyTo(replay);
+                    replayStart = committed;
+                }
+            }
+            catch (InferenceException ex) { Recover(ex); }
+        }
+    }
+
+    private void Recover(InferenceException error)
+    {
+        long offset = npu!.CommittedSamples;
+        npu.Dispose();
+        npu = null;
+        StartCpu(offset, "NPU 推理中断，已切换至 CPU。" + error.Message);
+        cpu!.Accept(replay.AsSpan((int)(offset - replayStart), (int)(samples - offset)));
+        replay = null;
+    }
+
+    public void Break()
+    {
+        ObjectDisposedException.ThrowIf(finished, this);
+        FlushNpu();
+        if (npu is not null)
+        {
+            try { npu.Reset(samples); replayStart = samples; }
+            catch (InferenceException ex) { Recover(ex); }
+        }
+        else
+        {
+            cpu!.Break();
+            if (pending is { IsCompleted: true }) SelectBackend();
+        }
+    }
+
+    private void FlushNpu()
+    {
+        try { npu?.Finish(deliver); }
+        catch (InferenceException ex) { Recover(ex); }
+    }
+
+    public void Finish()
+    {
+        if (finished) return;
+        finished = true;
+        FlushNpu();
+        cpu?.Finish();
+    }
+
+    public static void Transcribe(string folder, string path, Action<Recognition> deliver, CancellationToken token,
+        Task<Acceleration>? preparation = null, Action<Acceleration>? status = null)
+    {
+        using var reader = new WaveFileReader(path);
+        if (reader.WaveFormat is not { SampleRate: Rate, BitsPerSample: 16, Channels: 1, Encoding: WaveFormatEncoding.Pcm })
+            throw new InvalidDataException("需要 16 kHz 单声道 16 位 PCM 录音。");
+        using var engine = new StreamingAsr(folder, deliver, preparation, status);
+        byte[] buffer = new byte[2560];
+        int n;
+        while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            engine.Accept(buffer.AsSpan(0, n));
+        }
+        engine.Finish();
+    }
+
+    public void Dispose()
+    {
+        finished = true;
+        npu?.Dispose();
+        cpu?.Dispose();
+        replay = null;
+    }
+}
+
+// The original sherpa-onnx path is retained for machines without an Intel NPU.
+internal sealed class CpuTransducer : IDisposable
+{
+    private const int Rate = StreamingAsr.Rate;
+    public bool Boundary { get; private set; }
     private nint recognizer, stream;
     private readonly Action<Recognition> deliver;
     private long samples, streamStart;
     private bool finished;
 
-    public StreamingAsr(string directory, Action<Recognition> deliver)
+    public CpuTransducer(string directory, Action<Recognition> deliver, long offset)
     {
-        ModelStore.Verify(directory);
+        samples = streamStart = offset;
         this.deliver = deliver;
         var strings = new List<nint>();
         nint Str(string text)
@@ -50,10 +221,10 @@ public sealed class StreamingAsr : IDisposable
         finally { foreach (var ptr in strings) Marshal.FreeCoTaskMem(ptr); }
     }
 
-    public void Accept(ReadOnlySpan<byte> pcm)
+    public void Accept(ReadOnlySpan<short> input)
     {
         ObjectDisposedException.ThrowIf(stream == 0 || finished, this);
-        var input = MemoryMarshal.Cast<byte, short>(pcm);
+        Boundary = false;
         samples += input.Length;
         Span<float> floats = stackalloc float[1280];
         while (!input.IsEmpty)
@@ -102,6 +273,7 @@ public sealed class StreamingAsr : IDisposable
             var current = Read();
             bool end = SherpaOnnxOnlineStreamIsEndpoint(recognizer, stream) != 0;
             if (current.Text.Length > 0) deliver(new(current, end));
+            Boundary = end;
             if (end) SherpaOnnxOnlineStreamReset(recognizer, stream);
         }
     }
@@ -126,22 +298,6 @@ public sealed class StreamingAsr : IDisposable
             return new(Math.Clamp(time + offset, offset, (double)samples / Rate), text, score);
         }
         finally { SherpaOnnxDestroyOnlineStreamResultJson(ptr); }
-    }
-
-    public static void Transcribe(string folder, string path, Action<Recognition> deliver, CancellationToken token)
-    {
-        using var reader = new WaveFileReader(path);
-        if (reader.WaveFormat is not { SampleRate: Rate, BitsPerSample: 16, Channels: 1, Encoding: WaveFormatEncoding.Pcm })
-            throw new InvalidDataException("需要 16 kHz 单声道 16 位 PCM 录音。");
-        using var engine = new StreamingAsr(folder, deliver);
-        byte[] buffer = new byte[2560];
-        int n;
-        while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
-        {
-            token.ThrowIfCancellationRequested();
-            engine.Accept(buffer.AsSpan(0, n));
-        }
-        engine.Finish();
     }
 
     public void Dispose()

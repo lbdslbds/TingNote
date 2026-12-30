@@ -22,9 +22,11 @@ public sealed class Capture : IDisposable
     private bool closed;
     private int stopping;
 
-    public double Seconds => Interlocked.Read(ref bytes) / 32000d;
+    public double Seconds => Interlocked.Read(ref bytes) / (StreamingAsr.Rate * 2d);
+    public WaveformHistory Waveform { get; } = new();
     public float Level => Volatile.Read(ref level);
     public Task Completion => stopped.Task;
+    public bool Decoding => decoding;
     public bool Paused => input is null && !closed;
 
     public Capture(string path, Action<string> warning, IWaveIn source)
@@ -52,7 +54,8 @@ public sealed class Capture : IDisposable
         }
     }
 
-    public void Start(string? folder, Action<Recognition> emit)
+    public void Start(string? folder, Action<Recognition> emit,
+        Task<Acceleration>? preparation = null, Action<Acceleration>? status = null)
     {
         decoding = folder is not null;
         Attach(input!);
@@ -62,7 +65,7 @@ public sealed class Capture : IDisposable
             {
                 try
                 {
-                    using var engine = new StreamingAsr(folder, emit);
+                    using var engine = new StreamingAsr(folder, emit, preparation, status);
                     await foreach (var chunk in audio.Reader.ReadAllAsync())
                     {
                         if (chunk.Length == 0) engine.Break();
@@ -71,7 +74,12 @@ public sealed class Capture : IDisposable
                     engine.Finish();
                 }
                 catch (Exception ex) { warning("实时转写中断，录音继续。可稍后重新转写。" + ex.Message); }
-                finally { decoding = false; }
+                finally
+                {
+                    decoding = false;
+                    audio.Writer.TryComplete();
+                    while (audio.Reader.TryRead(out _)) { }
+                }
             });
         }
     }
@@ -88,7 +96,7 @@ public sealed class Capture : IDisposable
             Volatile.Write(ref level, 0);
             if (decoding) Enqueue([]);
         }
-        releasing.Add(RetireAsync(previous));
+        Retire(previous);
         writer.Flush();
     }
 
@@ -134,7 +142,13 @@ public sealed class Capture : IDisposable
         }
         catch { source.Dispose(); throw; }
         finally { source.RecordingStopped -= Ended; }
-        releasing.Add(RetireAsync(previous));
+        Retire(previous);
+    }
+
+    private void Retire(IWaveIn source)
+    {
+        releasing.RemoveAll(t => t.IsCompleted);
+        releasing.Add(RetireAsync(source));
     }
 
     private async Task RetireAsync(IWaveIn source)
@@ -171,10 +185,7 @@ public sealed class Capture : IDisposable
                 writer.Write(data);
                 long total = Interlocked.Add(ref bytes, data.Length);
                 if (total % 64000 < data.Length) writer.Flush();
-                int peak = 0;
-                foreach (short sample in MemoryMarshal.Cast<byte, short>(data))
-                    peak = Math.Max(peak, Math.Abs((int)sample));
-                Volatile.Write(ref level, peak / 32768f);
+                Volatile.Write(ref level, Waveform.Append(MemoryMarshal.Cast<byte, short>(data)));
                 if (decoding) Enqueue(data.ToArray());
             }
         }

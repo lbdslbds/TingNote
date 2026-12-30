@@ -9,9 +9,11 @@ namespace TingNote;
 public sealed partial class MainPage
 {
     private Capture? capture;
+    private LiveTranscript? transcript;
     private CancellationTokenSource? cancellation;
     private TaskCompletionSource? operation;
     private bool stopping, registered;
+    private string liveDevice = "";
     private Events? detector;
     private DateTimeOffset nextReview;
     public bool Busy => operation is not null;
@@ -54,12 +56,22 @@ public sealed partial class MainPage
         {
             var session = capture = new Capture(path, message => queue.TryEnqueue(() => Warn(message)),
                 Microphones.Open(prefs.MicrophoneId));
+            ToolTipService.SetToolTip(LiveState, null);
             detector = new Events(prefs);
+            transcript = new LiveTranscript(note, prefs.Threshold, AppendLine);
             nextReview = DateTimeOffset.MinValue;
             bool withModel = HasModel;
-            session.Start(withModel ? models.Resolve(prefs) : null, result => queue.TryEnqueue(() =>
+            string? directory = withModel ? models.Resolve(prefs) : null;
+            liveDevice = withModel ? "正在初始化…" : "仅录音";
+            session.Start(directory, result => queue.TryEnqueue(() =>
             {
                 if (capture == session) Receive(note, result);
+            }), directory is null ? null : models.PrepareAsync(directory), device => queue.TryEnqueue(() =>
+            {
+                if (capture != session || stopping || !session.Decoding) return;
+                liveDevice = device.Ready ? "实时转写 · NPU + CPU" : "实时转写 · CPU";
+                ToolTipService.SetToolTip(LiveState, device.Detail);
+                if (!session.Paused) LiveState.Text = liveDevice;
             }));
             changing = true;
             Search.Text = "";
@@ -79,6 +91,7 @@ public sealed partial class MainPage
         {
             capture?.Dispose();
             capture = null;
+            transcript = null;
             if (Busy) End();
             if (File.Exists(path) && new FileInfo(path).Length < 128)
             {
@@ -89,20 +102,27 @@ public sealed partial class MainPage
         }
     }
 
+    private void AppendLine(LineItem item)
+    {
+        // Keep a reader's position if they have scrolled back into history.
+        bool follow = Lines.ItemsPanelRoot is not ItemsStackPanel panel ||
+            panel.LastVisibleIndex >= Lines.Items.Count - 1;
+        Lines.Items.Add(item);
+        if (Lines.Items.Count == 1) EmptyText.Visibility = Visibility.Collapsed;
+        if (follow && Tabs.SelectedItem == TextTab) Lines.ScrollIntoView(item);
+    }
+
     private void Receive(Note note, Recognition result)
     {
         var part = result.Sentence;
-        Partial.Text = result.Final ? "" : part.Text;
+        transcript!.Receive(result);
+        double time = capture!.Seconds;
         if (result.Final)
         {
-            note.Segments.Add(part);
-            var item = new LineItem(part, prefs.Threshold);
-            Lines.Items.Add(item);
-            Lines.ScrollIntoView(item);
-            SaveRecording(note);
+            note.Seconds = time;
+            SaveProgress(note, part);
+            if (note.Segments.Count == 1) UpdatePanels();
         }
-        UpdatePanels();
-        double time = capture!.Seconds;
         foreach (var d in detector!.Evaluate(result, time))
         {
             if (d.Review && !stopping && DateTimeOffset.UtcNow >= nextReview)
@@ -135,12 +155,18 @@ public sealed partial class MainPage
         catch (Exception ex) { Warn("录音信息保存失败。" + ex.Message); }
     }
 
+    private void SaveProgress(Note note, Segment? part = null, Alert? alert = null)
+    {
+        try { library.Append(note, part, alert); }
+        catch (Exception ex) { Warn("转写进度保存失败，结束录音时会重新保存。" + ex.Message); }
+    }
+
     private void AddAlert(Note note, double time, Kind kind, bool reviewed)
     {
         var alert = new Alert(time, Events.Title(kind), reviewed);
         note.Alerts.Add(alert);
         Alerts.Items.Add(FormatAlert(alert));
-        SaveRecording(note);
+        SaveProgress(note, alert: alert);
         UpdatePanels();
         if (prefs.Notify && Notify(alert.Label, reviewed ? "DeepSeek 复核通过，请留意课堂。" : "请留意正在进行的课堂。") is string error)
             Warn(error);
@@ -173,9 +199,8 @@ public sealed partial class MainPage
         PauseIcon.Glyph = paused ? "\uE768" : "\uE769";
         PauseLabel.Text = paused ? "继续" : "暂停";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Pause, PauseLabel.Text + "录音");
-        LiveState.Text = paused ? "已暂停" : HasModel ? "实时转写" : "仅录音";
+        LiveState.Text = paused ? "已暂停" : liveDevice;
         RecordingDot.Opacity = paused ? .35 : 1;
-        Meter.Value = 0;
         UpdatePanels();
     }
 
@@ -189,7 +214,7 @@ public sealed partial class MainPage
             if (current is { } note)
             {
                 note.Seconds = session.Seconds;
-                SaveRecording(note);
+                SaveProgress(note);
             }
         }
         catch (Exception ex) { Warn("未能更改录音状态。" + ex.Message); }
@@ -217,12 +242,17 @@ public sealed partial class MainPage
         finally
         {
             note.Seconds = session.Seconds;
+            transcript?.Complete();
+            transcript = null;
             SaveRecording(note);
             capture = null;
             detector = null;
             stopping = false;
             End();
-            RefreshList(note);
+            if (Notes.SelectedItem is NoteItem row) row.SetStatus(Note.Clock(note.Seconds));
+            Total.Text = Note.Clock(note.Seconds);
+            Seek.Maximum = Math.Max(.1, note.Seconds);
+            Play.IsEnabled = File.Exists(library.Audio(note));
         }
     }
 
@@ -240,7 +270,10 @@ public sealed partial class MainPage
             List<Alert> alerts = [];
             var events = new Events(prefs with { Review = false });
             var queue = DispatcherQueue;
-            await Task.Run(() => StreamingAsr.Transcribe(models.Resolve(prefs), library.Audio(note), result =>
+            string directory = models.Resolve(prefs);
+            var preparation = models.PrepareAsync(directory);
+            string progress = "正在本机转写";
+            await Task.Run(() => StreamingAsr.Transcribe(directory, library.Audio(note), result =>
             {
                 if (!result.Final) return;
                 var part = result.Sentence;
@@ -249,9 +282,15 @@ public sealed partial class MainPage
                     alerts.Add(new Alert(part.Time, Events.Title(d.Kind), false));
                 queue.TryEnqueue(() =>
                 {
-                    if (!token.IsCancellationRequested) WorkLabel.Text = $"正在本机转写  ·  {Note.Clock(part.Time)} / {Note.Clock(note.Seconds)}";
+                    if (!token.IsCancellationRequested) WorkLabel.Text = $"{progress}  ·  {Note.Clock(part.Time)} / {Note.Clock(note.Seconds)}";
                 });
-            }, token), token);
+            }, token, preparation, device => queue.TryEnqueue(() =>
+            {
+                if (token.IsCancellationRequested) return;
+                progress = device.Ready ? "正在转写 · NPU + CPU" : "正在转写 · CPU";
+                WorkLabel.Text = progress;
+                ToolTipService.SetToolTip(WorkLabel, device.Detail);
+            })), token);
             token.ThrowIfCancellationRequested();
             if (segments.Count == 0) { Warn("没有识别到语音，已保留原内容。"); return; }
             var prior = (note.Segments, note.Alerts, note.Summary);
@@ -297,6 +336,7 @@ public sealed partial class MainPage
     public void Release()
     {
         clock.Stop();
+        Waveform.SetSource(null);
         if (shares is not null) shares.DataRequested -= ProvideAudio;
         player?.Dispose();
         capture?.Dispose();

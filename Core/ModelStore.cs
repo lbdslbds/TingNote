@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 
 namespace TingNote.Core;
 
+public sealed record Acceleration(bool Ready, string Detail);
+
 public sealed class ModelStore(string root)
 {
     public const string Name = "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05";
@@ -20,6 +22,37 @@ public sealed class ModelStore(string root)
     public bool Installed => Available(Folder);
     public string Resolve(Preferences preferences) => string.IsNullOrWhiteSpace(preferences.ModelDirectory)
         ? Folder : preferences.ModelDirectory;
+
+    private readonly object gate = new();
+    private Task<Acceleration>? preparation;
+    private string? preparing;
+
+    // Installation, selecting a folder, and upgrading an existing library all
+    // share one warm-up. Do not retain the model or its tensors while idle.
+    public Task<Acceleration> PrepareAsync(string directory, bool retry = false)
+    {
+        lock (gate)
+        {
+            if (preparation is { } active && preparing == directory &&
+                (!retry || !active.IsCompleted || active.Result.Ready)) return active;
+            var previous = preparation;
+            preparing = directory;
+            return preparation = Task.Run(async () =>
+            {
+                if (previous is not null) await previous.ConfigureAwait(false);
+                try
+                {
+                    Verify(directory);
+                    using var engine = new NpuTransducer(directory);
+                    return new Acceleration(true, "Intel NPU 编码，CPU 解码");
+                }
+                catch (Exception ex)
+                {
+                    return new Acceleration(false, "NPU 不可用，使用 CPU。" + ex.Message);
+                }
+            });
+        }
+    }
 
     public static bool Available(string folder)
     {
@@ -80,6 +113,7 @@ public sealed class ModelStore(string root)
                 throw;
             }
             progress?.Report(100);
+            _ = PrepareAsync(Folder, retry: true);
         }
         finally
         {

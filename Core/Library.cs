@@ -5,8 +5,11 @@ using System.Text.Json.Serialization;
 
 namespace TingNote.Core;
 
+public enum AppTheme { System, Light, Dark }
+
 public sealed record Preferences
 {
+    public AppTheme Theme { get; init; }
     public List<string> Groups { get; init; } = [];
     public Dictionary<string, uint> GroupColors { get; init; } = [];
     public string MicrophoneId { get; init; } = "";
@@ -39,6 +42,7 @@ public sealed record Preferences
 
 public sealed record Segment(double Time, string Text, double? Confidence);
 public sealed record Alert(double Time, string Label, bool Reviewed);
+internal sealed record RecordingUpdate(double Seconds, Segment? Sentence, Alert? Alert);
 public sealed class Note
 {
     public Guid Id { get; init; } = Guid.NewGuid();
@@ -56,6 +60,7 @@ public sealed class Note
 
 [JsonSerializable(typeof(Preferences))]
 [JsonSerializable(typeof(Note))]
+[JsonSerializable(typeof(RecordingUpdate))]
 internal partial class StorageJson : JsonSerializerContext;
 
 public sealed class Library
@@ -66,6 +71,7 @@ public sealed class Library
     public string Audio(Note note) => Path.Combine(Recordings, $"{note.Id:N}.wav");
     private string SettingsFile => Path.Combine(Root, "settings.json");
     private string Metadata(Note note) => Path.ChangeExtension(Audio(note), ".json");
+    private string Journal(Note note) => Path.ChangeExtension(Audio(note), ".jsonl");
     public int Skipped { get; private set; }
 
     public Library(string? root = null)
@@ -86,9 +92,15 @@ public sealed class Library
         {
             try
             {
-                var note = JsonSerializer.Deserialize(File.ReadAllBytes(path), StorageJson.Default.Note);
+                using var file = File.OpenRead(path);
+                var note = JsonSerializer.Deserialize(file, StorageJson.Default.Note);
                 if (note is not null && string.Equals(Metadata(note), path, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The initial snapshot is empty. A completed snapshot wins
+                    // if the process exited between the atomic move and cleanup.
+                    if (note is { Seconds: 0, Segments.Count: 0, Alerts.Count: 0 }) Recover(note);
                     notes.Add(note);
+                }
                 else Skipped++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { Skipped++; }
@@ -96,8 +108,36 @@ public sealed class Library
         return notes.OrderByDescending(n => n.Started).ToList();
     }
 
-    public void Save(Preferences value) => Write(SettingsFile, JsonSerializer.SerializeToUtf8Bytes(value, StorageJson.Default.Preferences));
-    public void Save(Note note) => Write(Metadata(note), JsonSerializer.SerializeToUtf8Bytes(note, StorageJson.Default.Note));
+    public void Save(Preferences value) => Write(SettingsFile, stream => JsonSerializer.Serialize(stream, value, StorageJson.Default.Preferences));
+
+    public void Save(Note note)
+    {
+        Write(Metadata(note), stream => JsonSerializer.Serialize(stream, note, StorageJson.Default.Note));
+        try { File.Delete(Journal(note)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Snapshot is already durable. */ }
+    }
+
+    public void Append(Note note, Segment? part = null, Alert? alert = null)
+    {
+        var update = new RecordingUpdate(note.Seconds, part, alert);
+        File.AppendAllText(Journal(note), JsonSerializer.Serialize(update, StorageJson.Default.RecordingUpdate) + "\n");
+    }
+
+    private void Recover(Note note)
+    {
+        var path = Journal(note);
+        if (!File.Exists(path)) return;
+        foreach (string line in File.ReadLines(path))
+        {
+            RecordingUpdate? update;
+            try { update = JsonSerializer.Deserialize(line, StorageJson.Default.RecordingUpdate); }
+            catch (JsonException) { continue; } // Power loss during the last append.
+            if (update is null) continue;
+            if (update.Sentence is not null) note.Segments.Add(update.Sentence);
+            if (update.Alert is not null) note.Alerts.Add(update.Alert);
+            note.Seconds = Math.Max(note.Seconds, update.Seconds);
+        }
+    }
 
     public void Edit(Note note, string title, string group)
     {
@@ -130,12 +170,12 @@ public sealed class Library
         }
     }
 
-    private static void Write(string file, byte[] data)
+    private static void Write(string file, Action<Stream> serialize)
     {
         string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(tmp, data);
+            using (var stream = File.Create(tmp)) serialize(stream);
             File.Move(tmp, file, overwrite: true);
         }
         finally { File.Delete(tmp); }
@@ -144,6 +184,7 @@ public sealed class Library
     public void Delete(Note note)
     {
         File.Delete(Audio(note));
+        File.Delete(Journal(note));
         File.Delete(Metadata(note));
     }
 }

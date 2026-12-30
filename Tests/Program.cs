@@ -1,4 +1,5 @@
 using TingNote.Core;
+using TingNote;
 using NAudio.Wave;
 
 static void Check(bool passed, string name)
@@ -8,11 +9,118 @@ static void Check(bool passed, string name)
 }
 
 var root = Path.Combine(Path.GetTempPath(), "TingNoteTests-" + Guid.NewGuid().ToString("N"));
+if (args is ["--check-npu", var modelDirectory, ..])
+{
+    var elapsed = System.Diagnostics.Stopwatch.StartNew();
+    List<Recognition> updates = [];
+    Acceleration? backend = null;
+    using var engine = new StreamingAsr(modelDirectory, updates.Add, status: x => backend = x);
+    Check(backend?.Ready == true, $"NPU 自检 ({elapsed.Elapsed.TotalSeconds:F1}s) {backend?.Detail}");
+    foreach (string path in args.Skip(2))
+    {
+        using var reader = new WaveFileReader(path);
+        var data = new byte[2560];
+        int size;
+        updates.Clear();
+        while ((size = reader.Read(data, 0, data.Length)) > 0)
+            engine.Accept(data.AsSpan(0, size));
+        engine.Break();
+        string text = string.Join(" ", updates.Where(x => x.Final).Select(x => x.Sentence.Text));
+        Check(backend?.Ready == true && updates.Any(x => !x.Final) && text.Length > 0,
+            $"NPU {Path.GetFileName(path)} {text}");
+    }
+    return;
+}
+if (args is ["--stress-npu", var folderPath, var samplePath, var count])
+{
+    using var reader = new WaveFileReader(samplePath);
+    var audio = new byte[reader.Length + 32000];
+    reader.ReadExactly(audio.AsSpan(0, (int)reader.Length));
+    using var process = System.Diagnostics.Process.GetCurrentProcess();
+    var measurement = System.Diagnostics.Stopwatch.StartNew();
+    int finals = 0, partials = 0, repeats = int.Parse(count);
+    double last = 0;
+    Acceleration? backend = null;
+    using var engine = new StreamingAsr(folderPath, update =>
+    {
+        if (!update.Final) { partials++; return; }
+        if (last > update.Sentence.Time) throw new InvalidDataException("时间戳发生倒退");
+        last = update.Sentence.Time;
+        finals++;
+    }, status: x => backend = x);
+    Check(backend?.Ready == true, $"连续 NPU 转写 {backend?.Detail}");
+    double seconds = audio.Length / 32000d;
+    for (int i = 1; i <= repeats; i++)
+    {
+        engine.Accept(audio);
+        if (i == 1 || i % 10 == 0 || i == repeats)
+        {
+            process.Refresh();
+            Console.WriteLine($"audio={i * seconds:F1}s wall={measurement.Elapsed.TotalSeconds:F1}s finals={finals} partials={partials} private={process.PrivateMemorySize64 / 1048576d:F1}MiB working={process.WorkingSet64 / 1048576d:F1}MiB managed={GC.GetTotalMemory(false) / 1048576d:F1}MiB");
+        }
+    }
+    engine.Finish();
+    process.Refresh();
+    Console.WriteLine($"end finals={finals} private={process.PrivateMemorySize64 / 1048576d:F1}MiB working={process.WorkingSet64 / 1048576d:F1}MiB");
+    Check(backend?.Ready == true && last > (repeats - 2) * seconds && finals >= repeats * .9, "NPU 持续出字且尾句完整");
+    return;
+}
 try
 {
     var library = new Library(root);
-    var prefs = new Preferences { Groups = ["课程"] }.WithKey("offline-test-only");
+    var active = new Note();
+    library.Save(active);
+    var rows = new List<LineItem>();
+    var live = new LiveTranscript(active, 75, rows.Add);
+    live.Receive(new(new(0, "第一", null), false));
+    var firstRow = rows.Single();
+    int changes = 0;
+    firstRow.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(LineItem.Text)) changes++; };
+    live.Receive(new(new(0, "第一句", null), false));
+    live.Receive(new(new(0, "第一句", null), false));
+    Check(changes == 1 && active.Segments.Count == 0 && ReferenceEquals(firstRow, rows.Single()),
+        "同一句临时更新不重建列表项、不重复改写显示文字、不写入定稿");
+    live.Receive(new(new(1, "第一句。", .55), true));
+    active.Seconds = 3;
+    library.Append(active, active.Segments.Single());
+    live.Receive(new(new(3, "第二句", null), false));
+    Check(rows.Count == 2 && ReferenceEquals(firstRow, rows[0]) && firstRow.Stamp == "00:01" &&
+        firstRow.Text == "第一句。" && firstRow.Score.Contains("待核") && changes == 2 &&
+        active.Segments.Count == 1, "新句只追加一次，上一句留在原位并保留校正后的时间、文字和分数");
+    live.Receive(new(new(3, "第二句", .94), true));
+    library.Append(active, active.Segments[1]);
+    var before = new FileInfo(Path.ChangeExtension(library.Audio(active), ".json")).Length;
+    string journal = Path.ChangeExtension(library.Audio(active), ".jsonl");
+    long size = new FileInfo(journal).Length;
+    var alert = new Alert(3, "提醒", false);
+    active.Alerts.Add(alert);
+    library.Append(active, alert: alert);
+    active.Seconds = 5;
+    library.Append(active);
+    File.AppendAllText(journal, "{\"Seconds\":");
+    var recovered = library.LoadNotes().Single();
+    Check(recovered.Seconds == 5 && recovered.Segments.SequenceEqual(active.Segments) &&
+        recovered.Alerts.SequenceEqual(active.Alerts) && size < new FileInfo(journal).Length &&
+        before == new FileInfo(Path.ChangeExtension(library.Audio(active), ".json")).Length,
+        "录音只追加新内容，异常中断时恢复完整句、提醒和暂停时间，忽略残缺尾行");
+    library.Save(active);
+    Check(!File.Exists(journal) && library.LoadNotes().Single().Segments.SequenceEqual(active.Segments),
+        "结束时一次合并，不重复恢复旧句");
+    library.Delete(active);
+    for (int i = 0; i < 10000; i++)
+    {
+        live.Receive(new(new(i + 5, "同一句", .85), false));
+        live.Receive(new(new(i + 5, "同一句", .85), true));
+    }
+    live.Complete();
+    Check(rows.Count == 10002 && active.Segments.Count == rows.Count && firstRow == rows[0] && changes == 2,
+        "一万句只保留每句一行，重复说相同内容仍分别记录，历史行不再刷新");
+    Check(Note.Clock(3.7) == "00:03" && Note.Clock(59.99) == "00:59" && Note.Clock(60) == "01:00"
+        && Note.Clock(3603.7) == "01:00:03", "播放进度按整秒显示，跨分钟和小时保留正确时间");
+    Check(library.LoadPreferences().Theme == AppTheme.System, "默认主题跟随系统");
+    var prefs = new Preferences { Groups = ["课程"], Theme = AppTheme.Dark }.WithKey("offline-test-only");
     library.Save(prefs);
+    Check(library.LoadPreferences().Theme == AppTheme.Dark, "深色主题持久化");
     Check(library.LoadPreferences().GetKey() == "offline-test-only" &&
         !File.ReadAllText(Path.Combine(root, "settings.json")).Contains("offline-test-only"), "用户级密钥保护");
     Note note = new() { Group = "课程", Segments = [new(61, "Hello 世界", .7)] };
@@ -52,6 +160,9 @@ try
         session.Pause();
         first.Feed(2);
         first.StopRecording();
+        float[] peaks = new float[8];
+        Check(session.Waveform.Read(peaks) == .1 && peaks[0] == 257 / 32768f && peaks[1] == peaks[0] &&
+            peaks[2] == 0, "波形暂停时保留已录样本，忽略旧麦克风回调");
         Check(first.Disposed && session.Paused && session.Seconds == 0.1 && session.Level == 0 &&
             !session.Completion.IsCompleted, "暂停后释放设备并忽略迟到的音频和停止事件");
         try { session.Resume(new TestInput(true)); } catch (IOException) { }
@@ -68,10 +179,27 @@ try
         await session.StopAsync();
         Check(second.Disposed && third.Disposed && session.Completion.IsCompleted &&
             session.Seconds == .4 && issues.Count == 0, "多次换麦后暂停并直接结束");
+        Check(session.Waveform.Read(peaks) == .4 &&
+            peaks.SequenceEqual(new[] { 6, 6, 6, 4, 3, 3, 1, 0 }.Select(x => x * 257 / 32768f)),
+            "波形按样本时间分段，合并跨缓冲区峰值，暂停和换麦不插入空白");
         using var read = new WaveFileReader(wav);
         byte[] pcm = new byte[12800];
         Check(read.Length == pcm.Length && read.Read(pcm, 0, pcm.Length) == pcm.Length &&
             pcm[0] == 1 && pcm[3200] == 3 && pcm[6400] == 4 && pcm[9600] == 6, "WAV 同一文件内无暂停静音和重复音频");
+    }
+
+    var signal = new TestInput();
+    using (var session = new Capture(wav, issues.Add, signal))
+    {
+        session.Start(null, _ => { });
+        signal.FeedSamples([short.MinValue]);
+        float[] peaks = new float[10 * WaveformHistory.BarsPerSecond];
+        Check(session.Waveform.Read(peaks) == 1d / 16000 && peaks[0] == 1,
+            "波形正确处理负满幅和不足一格的音频");
+        signal.FeedSamples(new short[160000]);
+        Check(session.Waveform.Read(peaks) == session.Seconds && peaks.All(x => x == 0),
+            "滚动窗口覆盖旧峰值，静音时不产生虚假波形");
+        await session.StopAsync();
     }
 
     var settings = prefs with { Review = true, Keywords = "小明,Alex" };
@@ -117,10 +245,14 @@ try
         Check(ModelStore.Available(folder) && !models.Installed, "直接复用本地 X-ASR，未创建模型副本");
         string sample = args[2];
         string text = "";
+        var prepare = models.PrepareAsync(folder);
+        Check(ReferenceEquals(prepare, models.PrepareAsync(folder)), "模型准备合并重复请求");
+        var prepared = await prepare;
+        Console.WriteLine(prepared.Detail);
         foreach (var path in args.Skip(2))
         {
             List<Recognition> events = [];
-            StreamingAsr.Transcribe(folder, path, events.Add, default);
+            StreamingAsr.Transcribe(folder, path, events.Add, default, prepare);
             var final = events.Where(x => x.Final).Select(x => x.Sentence).ToList();
             string transcript = string.Join(" ", final.Select(x => x.Text));
             if (path == sample) text = transcript;
@@ -128,13 +260,31 @@ try
             Check(events.Any(x => !x.Final) && final.Count > 0, "流式结果和尾句提交");
             Check(final.All(x => x.Confidence is > 0 and <= 1), "真实解码分数");
         }
+        var cold = new TaskCompletionSource<Acceleration>();
+        List<Acceleration> switches = [];
+        List<Recognition> switched = [];
+        using (var fallback = new StreamingAsr(folder, switched.Add, cold.Task, switches.Add))
+        {
+            using var reader = new WaveFileReader(sample);
+            var data = new byte[reader.Length];
+            reader.ReadExactly(data);
+            fallback.Accept(data);
+            cold.SetResult(prepared);
+            fallback.Break();
+            fallback.Accept(data);
+            fallback.Finish();
+            Check(!switches.First().Ready && switches.Last().Ready == prepared.Ready &&
+                switched.Any(x => x.Final && x.Sentence.Time < reader.TotalTime.TotalSeconds) &&
+                switched.Any(x => x.Final && x.Sentence.Time >= reader.TotalTime.TotalSeconds),
+                "首次编译时 CPU 不间断转写，设备就绪后在分句边界切换且时间连续");
+        }
         foreach (var installed in new[] { false, true })
         {
             List<string> warnings = [];
             List<Recognition> streamed = [];
             string audio = library.Audio(new Note());
             using var capture = new Capture(audio, warnings.Add, new SampleInput(sample));
-            capture.Start(installed ? folder : null, streamed.Add);
+            capture.Start(installed ? folder : null, streamed.Add, prepare);
             await capture.StopAsync();
             using var original = new WaveFileReader(sample);
             using var recorded = new WaveFileReader(audio);
@@ -145,7 +295,7 @@ try
         }
         List<Recognition> joined = [];
         using var resumed = new Capture(library.Audio(new Note()), issues.Add, new SampleInput(sample));
-        resumed.Start(folder, joined.Add);
+        resumed.Start(folder, joined.Add, prepare);
         double boundary = resumed.Seconds;
         resumed.Pause();
         resumed.Resume(new SampleInput(sample));
@@ -180,6 +330,11 @@ sealed class TestInput(bool fail = false) : IWaveIn
     public bool Disposed { get; private set; }
     public void StartRecording() { if (fail) throw new IOException("Device unavailable"); }
     public void Feed(byte value) => DataAvailable?.Invoke(this, new WaveInEventArgs(Enumerable.Repeat(value, 3200).ToArray(), 3200));
+    public void FeedSamples(short[] samples)
+    {
+        var bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(samples.AsSpan()).ToArray();
+        DataAvailable?.Invoke(this, new WaveInEventArgs(bytes, bytes.Length));
+    }
     public void StopRecording() => RecordingStopped?.Invoke(this, new StoppedEventArgs());
     public void Dispose() => Disposed = true;
 }

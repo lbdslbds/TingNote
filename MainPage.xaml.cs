@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Data;
 using TingNote.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
@@ -9,12 +10,10 @@ using Windows.Storage;
 
 namespace TingNote;
 
-public sealed partial class LineItem(Segment value, int threshold)
+public sealed partial class PlaybackTimeConverter : IValueConverter
 {
-    public override string ToString() => $"{Stamp} {Text}";
-    public string Stamp { get; } = Note.Clock(value.Time);
-    public string Text { get; } = value.Text;
-    public string Score { get; } = value.Confidence is double s && s * 100 < threshold ? $"待核 {s:P0}" : "";
+    public object Convert(object value, Type targetType, object parameter, string language) => Note.Clock((double)value);
+    public object ConvertBack(object value, Type targetType, object parameter, string language) => throw new NotSupportedException();
 }
 
 public sealed partial class MainPage : Page
@@ -23,9 +22,10 @@ public sealed partial class MainPage : Page
     private readonly ModelStore models;
     private bool HasModel => ModelStore.Available(models.Resolve(prefs));
     private Preferences prefs = new();
+    internal AppTheme Theme => prefs.Theme;
     private List<Note> notes = [];
     private Note? current;
-    private bool loaded, changing, updatingSeek;
+    private bool loaded, changing, updatingSeek, settingsOpen;
     private MediaPlayer? player;
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(120) };
 
@@ -33,14 +33,14 @@ public sealed partial class MainPage : Page
     {
         models = new(library.Models);
         InitializeComponent();
+        try { prefs = library.LoadPreferences(); }
+        catch (Exception ex) { Warn("设置文件无法读取，暂用默认设置。" + ex.Message); }
         clock.Tick += Tick;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (loaded) return;
-        try { prefs = library.LoadPreferences(); }
-        catch (Exception ex) { Warn("设置文件无法读取，暂用默认设置。" + ex.Message); }
         try
         {
             notes = library.LoadNotes();
@@ -51,7 +51,19 @@ public sealed partial class MainPage : Page
         loaded = true;
         _ = Guard(() => LoadMicrophones(false));
         RefreshGroups();
+        PrepareModel();
         clock.Start();
+    }
+
+    private async void PrepareModel()
+    {
+        var directory = models.Resolve(prefs);
+        if (!ModelStore.Available(directory)) { ModelState.Text = "未安装模型"; return; }
+        ModelState.Text = "准备 NPU…";
+        var device = await models.PrepareAsync(directory);
+        if (models.Resolve(prefs) != directory) return;
+        ModelState.Text = device.Ready ? "NPU 已就绪" : "CPU 已就绪";
+        ToolTipService.SetToolTip(ModelState, device.Detail);
     }
 
     private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
@@ -109,7 +121,10 @@ public sealed partial class MainPage : Page
         ShowNote((Notes.SelectedItem as NoteItem)?.Value);
     }
 
-    private void Search_Changed(object sender, TextChangedEventArgs e) => RefreshList(current);
+    private void Search_Changed(object sender, TextChangedEventArgs e)
+    {
+        if (!Busy) RefreshList(current);
+    }
     private void Groups_Changed(object sender, SelectionChangedEventArgs e) => RefreshList(current);
     private void Notes_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -128,7 +143,6 @@ public sealed partial class MainPage : Page
         ResetPlayer();
         current = selected;
         bool installed = HasModel;
-        ModelState.Text = installed ? "X-ASR 已就绪" : "未安装模型";
         Welcome.Visibility = Visible(selected is null);
         Detail.Visibility = Visible(selected is not null);
         WelcomeTitle.Text = installed ? "准备好录音了" : "让录音同步变成文字";
@@ -137,7 +151,6 @@ public sealed partial class MainPage : Page
         Prepare.Content = installed ? "新建录音" : "设置转写模型";
         Lines.Items.Clear();
         Alerts.Items.Clear();
-        Partial.Text = "";
         if (selected is null) return;
         Title.Text = selected.Title;
         Metadata.Text = $"{selected.Started:yyyy年M月d日  HH:mm}   ·   {(selected.Group == "" ? "未分组" : selected.Group)}";
@@ -161,14 +174,15 @@ public sealed partial class MainPage : Page
     private void UpdatePanels()
     {
         bool transcribing = capture is not null;
-        bool hasText = Lines.Items.Count != 0;
+        bool hasText = current?.Segments.Count > 0;
         bool hasSummary = Summary.Text.Length > 0;
         Live.Visibility = Visible(transcribing);
+        Waveform.SetSource(capture);
         Playback.Visibility = Visible(!transcribing);
         TextPanel.Visibility = Visible(Tabs.SelectedItem == TextTab);
         AlertPanel.Visibility = Visible(Tabs.SelectedItem == AlertTab);
         SummaryPanel.Visibility = Visible(Tabs.SelectedItem == SummaryTab);
-        EmptyText.Visibility = Visible(!hasText && Partial.Text.Length == 0);
+        EmptyText.Visibility = Visible(Lines.Items.Count == 0);
         bool available = HasModel;
         TextHint.Text = capture?.Paused == true ? "录音已暂停，点击下方的“继续”恢复录音。" :
             transcribing ? available ? "正在聆听，请对着麦克风说话…" : "正在仅录音。结束后可在设置中选择模型并补转写。"
@@ -188,12 +202,22 @@ public sealed partial class MainPage : Page
     private void Settings_Click(object sender, RoutedEventArgs e) => OpenSettings();
     private async void OpenSettings() => await Guard(async () =>
     {
-        if (Busy) return;
+        if (Busy || settingsOpen) return;
         var dialog = new SettingsDialog(prefs, models, library, () => Notify("测试通知", "听记的 Windows 提醒已就绪。"))
-            { XamlRoot = XamlRoot };
-        await dialog.ShowAsync();
-        prefs = dialog.Value;
+            { XamlRoot = XamlRoot, RequestedTheme = ActualTheme };
+        settingsOpen = true;
+        try
+        {
+            await dialog.ShowAsync();
+            prefs = dialog.Value;
+        }
+        finally
+        {
+            settingsOpen = false;
+            App.Shell.ApplyTheme(prefs.Theme);
+        }
         ShowNote(current);
+        PrepareModel();
     });
 
     private void Prepare_Click(object sender, RoutedEventArgs e)
@@ -204,7 +228,8 @@ public sealed partial class MainPage : Page
 
     private ContentDialog Dialog(string title, object content, string action) => new()
     {
-        XamlRoot = XamlRoot, Title = title, Content = content, PrimaryButtonText = action, CloseButtonText = "取消"
+        XamlRoot = XamlRoot, RequestedTheme = ActualTheme, Title = title, Content = content,
+        PrimaryButtonText = action, CloseButtonText = "取消"
     };
 
     private async void AddGroup_Click(object sender, RoutedEventArgs e) => await Guard(() => CreateGroupAsync(null));
@@ -300,8 +325,13 @@ public sealed partial class MainPage : Page
         if (capture is not null)
         {
             Elapsed.Text = Note.Clock(capture.Seconds);
-            Meter.Value = Math.Sqrt(capture.Level) * 100;
             if (current is not null) current.Seconds = capture.Seconds;
+            if (!stopping && !capture.Decoding && liveDevice != "仅录音")
+            {
+                liveDevice = "仅录音";
+                if (!capture.Paused) LiveState.Text = liveDevice;
+                ToolTipService.SetToolTip(LiveState, null);
+            }
         }
         if (player is null) return;
         var session = player.PlaybackSession;

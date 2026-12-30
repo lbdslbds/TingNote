@@ -6,11 +6,25 @@
 
 ## 开始使用
 
+在左下角的 **设置 → 应用主题** 中可选择跟随系统、浅色或深色。选择时可预览效果，点 **保存** 后下次启动继续使用。再次启动听记时会唤回当前窗口，顶栏中央显示「应用已在运行」，3 秒后自动消失。
+
 1. 在 Windows 10 2004 或更新的 x64 系统上完整解压 ZIP，双击 `TingNote.exe`。请保留同目录的运行库和资源文件。
-2. 已有模型时，点 **设置 → 选择本地模型目录**。选择 X-ASR 480 ms INT8 中英文标点版所在目录，需包含 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt`。应用校验后直接读取，不复制、不修改。没有模型时，可以在设置中手动下载约 134 MB，或导入[官方压缩包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2)。
+2. 已有模型时，点 **设置 → 选择本地模型目录**。选择 X-ASR 480 ms INT8 中英文标点版所在目录，需包含 `encoder.int8.onnx`、`decoder.onnx`、`joiner.int8.onnx` 和 `tokens.txt`。应用校验后直接读取原文件，NPU 所需的转换结果另存到缓存目录。没有模型时，可以在设置中手动下载约 134 MB，或导入[官方压缩包](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2)。
 3. 在左下角选择麦克风，默认跟随系统。选择分组并点 **新建录音** 即可开始。录音中可以切换设备，耳机断开后可重新选择。没有模型也可以录，结束后再安装模型并点 **转写此录音**。
 4. 中间显示实时文本、时间和低分提示。点 **暂停** 会释放麦克风并暂停计时，点 **继续** 会接着写入同一个文件。暂停时也可以切换设备或直接点 **结束录音**。
 5. **设置** 可填写姓名与关注词，打开或测试 Windows 通知。提醒包括签到、点名、提问、作业和关注词。录音中的 **提醒** 页保留事件记录。重新转写仅在本机计算，成功后替换旧文字和事件并清空摘要。
+
+录音时，底部显示滚动波形和时间刻度。红线表示当前录音位置，左侧竖条越高代表该时刻声音越强。暂停时波形和计时一起停止，继续录音时从同一位置接上。
+
+## 本地加速和长录音
+
+下载、导入或选用本地模型后，听记会校验文件，在后台为 Intel NPU 转换并编译 X-ASR 编码器。升级后已有的模型也会自动准备。原文件保持不变。首次编译可能需要几分钟，期间可以用 CPU 转写。准备完成后，正在录音的会话会在断句或暂停时切换。下次启动会检查并复用本机缓存，驱动或模型变化后可能需要重新编译。
+
+左下角显示模型准备状态。录音时的「实时转写 · NPU + CPU」表示已通过 OpenVINO 的设备检查和试运行，主要的编码计算在 Intel NPU 上完成，音频特征、解码和文字处理仍使用 CPU。设备不可用时自动使用 CPU，悬停在状态文字上可查看原因。重新转写已保存的录音也使用相同的设备选择逻辑。
+
+字幕在同一行更新，下一句另起一行。转写队列和用于故障恢复的音频缓冲区都有固定上限，完整录音直接写入 WAV。已定稿的文字和提醒按条追加到同名 JSONL 文件，结束时合并到原来的 JSON 文件。进程意外退出后，再次打开应用可恢复已写入的完整条目。长录音的文字和提醒仍随内容增加。
+
+转换后的编码器和编译缓存保存在 `%LOCALAPPDATA%\TingNote\NpuCache`，通常约占 315 MiB 磁盘空间。关闭应用后可删除这个缓存目录，下次使用会重新生成。
 
 ## 整理和共享
 
@@ -32,5 +46,7 @@
 [GitHub Actions](https://github.com/lbdslbds/TingNote/actions) 在 Windows 上用 .NET 11 稳定版 SDK 以 Native AOT 编译测试工具和自包含的 win-x64 应用。云端只运行无模型测试，不下载模型、不使用真实密钥。打包脚本检查必需文件、拒绝携带模型或录音、生成 ZIP 和 SHA-256。
 
 要在本机验证识别和 WAV 录音，下载同一次构建的 `TingNote-local-tests` 测试工具，解压后运行 `TingNote.Tests.exe --local "模型目录" "中文样例.wav" "英文样例.wav"`。输入为 16 kHz 单声道 16 位 PCM WAV。测试直接读取本地文件，不上传音频或模型。
+
+可用 `TingNote.Tests.exe --check-npu "模型目录" "样例.wav"` 验证 NPU 和实际出字，回退到 CPU 时该检查会失败。使用 `TingNote.Tests.exe --stress-npu "模型目录" "单句样例.wav" 125` 连续传入样例并打印进程内存统计。
 
 详见 [构建流程](.github/workflows/windows.yml) 与 [第三方依赖](THIRD-PARTY-NOTICES.md)。

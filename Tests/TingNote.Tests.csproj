@@ -9,6 +9,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../TranscriptLine.cs" Link="TranscriptLine.cs" />
     <ProjectReference Include="../Core/TingNote.Core.csproj" />
   </ItemGroup>
 </Project>
