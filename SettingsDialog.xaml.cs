@@ -55,11 +55,26 @@ public sealed partial class SettingsDialog : ContentDialog
         DeviceHint.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         if (!available) return;
         var preparation = store.PrepareAsync(path);
-        DeviceHint.Text = "正在准备 Intel NPU，首次编译可能需要几分钟。此时可用 CPU 转写。";
+        ToolTipService.SetToolTip(DeviceHint, null);
+        DeviceHint.Text = "正在检查设备和磁盘缓存。首次编译会依次处理各设备，可能需要几分钟。";
         var acceleration = await preparation;
         if (store.Resolve(Value) != path || installation is not null) return;
-        DeviceHint.Text = acceleration.Ready ? "Intel NPU 已就绪，编码器使用 NPU，解码使用 CPU。" : "NPU 不可用，将使用 CPU 转写。";
-        ToolTipService.SetToolTip(DeviceHint, acceleration.Detail);
+        if (!acceleration.ModelValid)
+        {
+            ModelHint.Text = "模型校验失败";
+            DeviceHint.Text = acceleration.Detail;
+            return;
+        }
+        DeviceHint.Text = "自动选择 · NPU → GPU → CPU\n" + (acceleration.Device switch
+        {
+            InferenceDevice.NPU when acceleration.Backup?.Device == InferenceDevice.GPU =>
+                "首选 NPU。备用 GPU 模型已缓存到磁盘，切换时加载。",
+            InferenceDevice.NPU => "首选 NPU。GPU 不可用，出现异常时切换到 CPU。",
+            InferenceDevice.GPU => "首选 GPU。出现异常时加载 CPU 模型。",
+            _ => "未检测到可用的加速设备，转写时加载 CPU 模型。"
+        });
+        ToolTipService.SetToolTip(DeviceHint, acceleration.Detail +
+            (acceleration.Backup is { } next ? "\n备用 " + next.Detail : ""));
     }
 
     private async void LocalFolder_Click(object sender, RoutedEventArgs e)

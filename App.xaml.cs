@@ -4,6 +4,15 @@ using System.Runtime.InteropServices;
 
 namespace TingNote;
 
+internal static class Program
+{
+    [STAThread]
+    private static void Main(string[] args)
+    {
+        if (!Core.StreamingAsr.TryRunWorker(args)) XamlGeneratedProgram.XamlGeneratedMain();
+    }
+}
+
 public partial class App : Application
 {
     internal static MainWindow Shell { get; private set; } = null!;

@@ -3,7 +3,7 @@ $folder = Join-Path $PSScriptRoot '..\artifacts\portable'
 $zip = Join-Path $PSScriptRoot '..\artifacts\TingNote-win-x64.zip'
 foreach ($file in @('TingNote.exe','Microsoft.UI.Xaml.dll','sherpa-onnx-c-api.dll','onnxruntime.dll','Assets\AppIcon.ico',
     'openvino.dll','openvino_c.dll','openvino_onnx_frontend.dll','openvino_intel_npu_plugin.dll',
-    'openvino_intel_cpu_plugin.dll','tbb12.dll','notices\OpenVINO\docs\licensing\LICENSE')) {
+    'openvino_intel_gpu_plugin.dll','openvino_intel_cpu_plugin.dll','tbb12.dll','notices\OpenVINO\docs\licensing\LICENSE')) {
     if (!(Test-Path -LiteralPath (Join-Path $folder $file))) { throw "Missing $file" }
 }
 $resources = Get-ChildItem $folder -File | Where-Object { $_.Extension -in '.pri', '.xbf' }
@@ -16,7 +16,7 @@ if (!($resources | Where-Object { $_.Name -in 'TingNote.pri','resources.pri' -an
 $exe = Get-Item (Join-Path $folder TingNote.exe)
 if ($exe.Length -lt 1MB -or (Test-Path (Join-Path $folder 'coreclr.dll'))) { throw 'Expected a Native AOT executable.' }
 $unexpected = Get-ChildItem $folder -Recurse -File | Where-Object {
-    $_.Extension -in @('.onnx','.model','.blob','.wav','.bz2','.pfx','.key','.jsonl') -or $_.Name -in @('tokens.txt','settings.json')
+    $_.Extension -in @('.onnx','.model','.blob','.cl_cache','.wav','.bz2','.pfx','.key','.jsonl') -or $_.Name -in @('tokens.txt','settings.json')
 }
 if ($unexpected) { throw "Private data or models found in publish folder: $unexpected" }
 Copy-Item -LiteralPath "$PSScriptRoot\..\README.md" -Destination $folder

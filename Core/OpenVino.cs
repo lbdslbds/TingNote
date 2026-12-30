@@ -7,88 +7,113 @@ namespace TingNote.Core;
 internal sealed class InferenceException(string message) : Exception(message);
 
 // The ORT distributed with sherpa-onnx has no OpenVINO EP. Use the OpenVINO
-// C runtime directly so a failed NPU compile cannot silently select the CPU.
-internal sealed unsafe partial class OpenVino : IDisposable
+// C runtime directly and verify the encoder's actual execution device.
+internal sealed unsafe partial class OpenVino : SafeHandle
 {
-    private nint core;
-    private readonly List<nint> requests = [];
-    private readonly List<nint> tensors = [];
+    private readonly nint encoder, decoder, joiner;
+    private readonly InferenceDevice device;
+    public override bool IsInvalid => handle == 0;
 
-    internal OpenVino()
+    // Retain the previous NPU cache location. OpenVINO validates its own
+    // device-specific blobs when a session actually opens the graph.
+    private static string Cache => Path.Combine(Environment.GetFolderPath(
+        Environment.SpecialFolder.LocalApplicationData), "TingNote", "NpuCache");
+    private static string EncoderCache(InferenceDevice device) =>
+        device == InferenceDevice.NPU ? Cache : Path.Combine(Cache, "GPU");
+    private static string CpuCache => Path.Combine(Cache, "CPU");
+
+    internal static bool HasDiskCache(InferenceDevice device)
     {
-        Check(ov_core_create(out core));
+        static bool HasBlobs(string path, int count) => Directory.Exists(path) &&
+            new DirectoryInfo(path).EnumerateFiles("*.blob").Where(f => f.Length > 0).Take(count).Count() == count;
+        return File.Exists(EncoderGraph.CachePath(Cache)) && HasBlobs(EncoderCache(device), 1) && HasBlobs(CpuCache, 2);
+    }
+
+    // Query availability without opening a model or allocating inference tensors.
+    internal static void Probe(InferenceDevice device)
+    {
+        Check(ov_core_create(out var core));
+        try { CheckDevice(core, device); }
+        finally { ov_core_free(core); }
+    }
+
+    private static void CheckDevice(nint core, InferenceDevice device)
+    {
+        Check(ov_core_get_property(core, device.ToString(), "FULL_DEVICE_NAME", out var name));
+        ov_free(name);
+    }
+
+    private OpenVino(string directory, InferenceDevice device) : base(0, true)
+    {
+        if (device is not (InferenceDevice.NPU or InferenceDevice.GPU))
+            throw new ArgumentOutOfRangeException(nameof(device));
+        this.device = device;
+        Check(ov_core_create(out var core));
+        SetHandle(core);
         try
         {
-            Check(ov_core_get_property(core, "NPU", "FULL_DEVICE_NAME", out var name));
-            ov_free(name);
+            string target = device.ToString();
+            CheckDevice(core, device);
+            string graph = EncoderGraph.CachedEncoder(directory, Cache);
+            encoder = Encoder(graph, EncoderCache(device));
+            Check(ov_compiled_model_get_property(encoder, "EXECUTION_DEVICES", out var value));
+            try
+            {
+                string? devices = Marshal.PtrToStringUTF8(value);
+                if (devices != target && devices?.StartsWith(target + ".", StringComparison.Ordinal) != true)
+                    throw new InferenceException($"编码器需要 {target}，实际执行设备为 {devices ?? "未知"}。");
+            }
+            finally { ov_free(value); }
+
+            // Small sequential decoder and joiner requests stay on CPU.
+            string cpuCache = Directory.CreateDirectory(CpuCache).FullName;
+            decoder = Cpu(Path.Combine(directory, "decoder.onnx"), cpuCache);
+            joiner = Cpu(Path.Combine(directory, "joiner.int8.onnx"), cpuCache);
         }
         catch { Dispose(); throw; }
     }
 
-    internal readonly record struct Request(nint Handle)
+    private nint Encoder(string path, string cache)
     {
-        public void Run() => Check(ov_infer_request_infer(Handle));
-    }
-
-    internal Request Npu(string path, string cache)
-    {
+        Directory.CreateDirectory(cache);
         fixed (byte* key = "CACHE_DIR\0"u8, value = Encoding.UTF8.GetBytes(cache + '\0'))
         {
             nint* property = stackalloc nint[2] { (nint)key, (nint)value };
-            Check(ov_core_compile_model_from_file_unicode_props(core, path, "NPU\0"u8, 1, property, out var compiled));
-            return CreateRequest(compiled, requireNpu: true);
+            Check(ov_core_compile_model_from_file_unicode_props(handle, path,
+                device == InferenceDevice.NPU ? "NPU\0"u8 : "GPU\0"u8, 1, property, out var compiled));
+            return compiled;
         }
     }
 
-    internal Request Cpu(string path)
+    private nint Cpu(string path, string cache)
     {
         var data = EncoderGraph.Prepare(path, false).ToByteArray();
-        fixed (byte* bytes = data, key = "INFERENCE_NUM_THREADS\0"u8, value = "1\0"u8)
+        fixed (byte* bytes = data, key = "INFERENCE_NUM_THREADS\0"u8, value = "1\0"u8,
+            cacheKey = "CACHE_DIR\0"u8, cacheValue = Encoding.UTF8.GetBytes(cache + '\0'))
         {
-            Check(ov_core_read_model_from_memory_buffer(core, bytes, (nuint)data.Length, 0, out var model));
+            Check(ov_core_read_model_from_memory_buffer(handle, bytes, (nuint)data.Length, 0, out var model));
             try
             {
-                nint* property = stackalloc nint[2] { (nint)key, (nint)value };
-                Check(ov_core_compile_model_props(core, model, "CPU", 1, property, out var compiled));
-                return CreateRequest(compiled);
+                nint* property = stackalloc nint[4] { (nint)key, (nint)value, (nint)cacheKey, (nint)cacheValue };
+                Check(ov_core_compile_model_props(handle, model, "CPU", 2, property, out var compiled));
+                return compiled;
             }
             finally { ov_model_free(model); }
         }
     }
 
-    private Request CreateRequest(nint compiled, bool requireNpu = false)
+    protected override bool ReleaseHandle()
     {
-        try
-        {
-            if (requireNpu)
-            {
-                Check(ov_compiled_model_get_property(compiled, "EXECUTION_DEVICES", out var value));
-                try
-                {
-                    string? devices = Marshal.PtrToStringUTF8(value);
-                    if (devices is null || !devices.Contains("NPU", StringComparison.OrdinalIgnoreCase))
-                        throw new InferenceException("未能确认编码器正在使用 NPU。");
-                }
-                finally { ov_free(value); }
-            }
-            Check(ov_compiled_model_create_infer_request(compiled, out var request));
-            requests.Add(request);
-            return new(request);
-        }
-        finally { ov_compiled_model_free(compiled); }
+        if (joiner != 0) ov_compiled_model_free(joiner);
+        if (decoder != 0) ov_compiled_model_free(decoder);
+        if (encoder != 0) ov_compiled_model_free(encoder);
+        ov_core_free(handle);
+        return true;
     }
 
-    // Requests are static-shape and synchronous. Keep their tensor handles alive
-    // for the entire session so state transfers do not allocate per frame.
-    internal Tensor Buffer(Request request, int index, bool output = false)
+    internal readonly record struct Request(nint Handle)
     {
-        nint tensor;
-        Check(output ? ov_infer_request_get_output_tensor_by_index(request.Handle, (nuint)index, out tensor)
-                     : ov_infer_request_get_input_tensor_by_index(request.Handle, (nuint)index, out tensor));
-        tensors.Add(tensor);
-        Check(ov_tensor_data(tensor, out var data));
-        Check(ov_tensor_get_byte_size(tensor, out var length));
-        return new(data, checked((int)length));
+        public void Run() => Check(ov_infer_request_infer(Handle));
     }
 
     internal readonly record struct Tensor(nint Data, int Size)
@@ -97,14 +122,53 @@ internal sealed unsafe partial class OpenVino : IDisposable
         public Span<float> Floats => MemoryMarshal.Cast<byte, float>(Bytes);
     }
 
-    public void Dispose()
+    internal sealed class Session : IDisposable
     {
-        foreach (var tensor in tensors) ov_tensor_free(tensor);
-        tensors.Clear();
-        foreach (var request in requests) ov_infer_request_free(request);
-        requests.Clear();
-        if (core != 0) ov_core_free(core);
-        core = 0;
+        private readonly OpenVino model;
+        private readonly List<nint> requests = [];
+        private readonly List<nint> tensors = [];
+        internal Request Encoder { get; }
+        internal Request Decoder { get; }
+        internal Request Joiner { get; }
+
+        internal Session(string directory, InferenceDevice device)
+        {
+            model = new OpenVino(directory, device);
+            try
+            {
+                Encoder = CreateRequest(model.encoder);
+                Decoder = CreateRequest(model.decoder);
+                Joiner = CreateRequest(model.joiner);
+            }
+            catch { Dispose(); throw; }
+        }
+
+        private Request CreateRequest(nint compiled)
+        {
+            Check(ov_compiled_model_create_infer_request(compiled, out var request));
+            requests.Add(request);
+            return new(request);
+        }
+
+        internal Tensor Buffer(Request request, int index, bool output = false)
+        {
+            nint tensor;
+            Check(output ? ov_infer_request_get_output_tensor_by_index(request.Handle, (nuint)index, out tensor)
+                         : ov_infer_request_get_input_tensor_by_index(request.Handle, (nuint)index, out tensor));
+            tensors.Add(tensor);
+            Check(ov_tensor_data(tensor, out var data));
+            Check(ov_tensor_get_byte_size(tensor, out var length));
+            return new(data, checked((int)length));
+        }
+
+        public void Dispose()
+        {
+            foreach (var tensor in tensors) ov_tensor_free(tensor);
+            tensors.Clear();
+            foreach (var request in requests) ov_infer_request_free(request);
+            requests.Clear();
+            model.Dispose();
+        }
     }
 
     private static void Check(int status)

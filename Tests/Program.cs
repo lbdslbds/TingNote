@@ -2,6 +2,8 @@ using TingNote.Core;
 using TingNote;
 using NAudio.Wave;
 
+if (StreamingAsr.TryRunWorker(args)) return;
+
 static void Check(bool passed, string name)
 {
     if (!passed) throw new InvalidOperationException(name);
@@ -9,13 +11,20 @@ static void Check(bool passed, string name)
 }
 
 var root = Path.Combine(Path.GetTempPath(), "TingNoteTests-" + Guid.NewGuid().ToString("N"));
-if (args is ["--check-npu", var modelDirectory, ..])
+if (args is ["--check-failover", var failoverFolder, var sampleFile])
 {
+    await DeviceChecks.WithAudio(Path.GetFullPath(failoverFolder), sampleFile, Check);
+    return;
+}
+if (args is ["--check-npu" or "--check-gpu", var modelDirectory, ..])
+{
+    var target = args[0] == "--check-npu" ? InferenceDevice.NPU : InferenceDevice.GPU;
     var elapsed = System.Diagnostics.Stopwatch.StartNew();
     List<Recognition> updates = [];
     Acceleration? backend = null;
-    using var engine = new StreamingAsr(modelDirectory, updates.Add, status: x => backend = x);
-    Check(backend?.Ready == true, $"NPU 自检 ({elapsed.Elapsed.TotalSeconds:F1}s) {backend?.Detail}");
+    var plan = Task.FromResult(new Acceleration(target, $"验证 {target} 编码器。"));
+    using var engine = new StreamingAsr(modelDirectory, updates.Add, plan, x => backend = x);
+    Check(backend?.Device == target, $"{target} 自检 ({elapsed.Elapsed.TotalSeconds:F1}s) {backend?.Detail}");
     foreach (string path in args.Skip(2))
     {
         using var reader = new WaveFileReader(path);
@@ -26,13 +35,14 @@ if (args is ["--check-npu", var modelDirectory, ..])
             engine.Accept(data.AsSpan(0, size));
         engine.Break();
         string text = string.Join(" ", updates.Where(x => x.Final).Select(x => x.Sentence.Text));
-        Check(backend?.Ready == true && updates.Any(x => !x.Final) && text.Length > 0,
-            $"NPU {Path.GetFileName(path)} {text}");
+        Check(backend?.Device == target && updates.Any(x => !x.Final) && text.Length > 0,
+            $"{target} {Path.GetFileName(path)} {text}");
     }
     return;
 }
-if (args is ["--stress-npu", var folderPath, var samplePath, var count])
+if (args is ["--stress-npu" or "--stress-gpu", var folderPath, var samplePath, var count])
 {
+    var target = args[0] == "--stress-npu" ? InferenceDevice.NPU : InferenceDevice.GPU;
     using var reader = new WaveFileReader(samplePath);
     var audio = new byte[reader.Length + 32000];
     reader.ReadExactly(audio.AsSpan(0, (int)reader.Length));
@@ -41,14 +51,21 @@ if (args is ["--stress-npu", var folderPath, var samplePath, var count])
     int finals = 0, partials = 0, repeats = int.Parse(count);
     double last = 0;
     Acceleration? backend = null;
-    using var engine = new StreamingAsr(folderPath, update =>
+    var open = StreamingAsr.Factory(folderPath, update =>
     {
         if (!update.Final) { partials++; return; }
         if (last > update.Sentence.Time) throw new InvalidDataException("时间戳发生倒退");
         last = update.Sentence.Time;
         finals++;
-    }, status: x => backend = x);
-    Check(backend?.Ready == true, $"连续 NPU 转写 {backend?.Detail}");
+    });
+    using var workers = new DeviceChecks.WorkerMeasurements();
+    using var engine = new StreamingAsr((plan, offset) =>
+    {
+        var worker = (DeviceWorker)open(plan, offset);
+        workers.Track(worker.ProcessId);
+        return worker;
+    }, Task.FromResult(new Acceleration(target, $"验证 {target} 编码器。")), x => backend = x);
+    Check(backend?.Device == target, $"连续 {target} 转写 {backend?.Detail}");
     double seconds = audio.Length / 32000d;
     for (int i = 1; i <= repeats; i++)
     {
@@ -56,18 +73,23 @@ if (args is ["--stress-npu", var folderPath, var samplePath, var count])
         if (i == 1 || i % 10 == 0 || i == repeats)
         {
             process.Refresh();
-            Console.WriteLine($"audio={i * seconds:F1}s wall={measurement.Elapsed.TotalSeconds:F1}s finals={finals} partials={partials} private={process.PrivateMemorySize64 / 1048576d:F1}MiB working={process.WorkingSet64 / 1048576d:F1}MiB managed={GC.GetTotalMemory(false) / 1048576d:F1}MiB");
+            workers.Current.Refresh();
+            var totalPrivate = process.PrivateMemorySize64 + workers.PrivateBytes;
+            var totalWorking = process.WorkingSet64 + workers.Current.WorkingSet64;
+            Console.WriteLine($"audio={i * seconds:F1}s wall={measurement.Elapsed.TotalSeconds:F1}s finals={finals} partials={partials} totalPrivate={totalPrivate / 1048576d:F1}MiB totalWorking={totalWorking / 1048576d:F1}MiB");
         }
     }
     engine.Finish();
     process.Refresh();
+    Check(workers.Released, "长录音结束后已释放推理进程");
     Console.WriteLine($"end finals={finals} private={process.PrivateMemorySize64 / 1048576d:F1}MiB working={process.WorkingSet64 / 1048576d:F1}MiB");
-    Check(backend?.Ready == true && last > (repeats - 2) * seconds && finals >= repeats * .9, "NPU 持续出字且尾句完整");
+    Check(backend?.Device == target && last > (repeats - 2) * seconds && finals >= repeats * .9, $"{target} 持续出字且尾句完整");
     return;
 }
 try
 {
     var library = new Library(root);
+    DeviceChecks.Offline(Check);
     var active = new Note();
     library.Save(active);
     var rows = new List<LineItem>();
@@ -273,7 +295,7 @@ try
             fallback.Break();
             fallback.Accept(data);
             fallback.Finish();
-            Check(!switches.First().Ready && switches.Last().Ready == prepared.Ready &&
+            Check(switches.First().Device == InferenceDevice.CPU && switches.Last().Device == prepared.Device &&
                 switched.Any(x => x.Final && x.Sentence.Time < reader.TotalTime.TotalSeconds) &&
                 switched.Any(x => x.Final && x.Sentence.Time >= reader.TotalTime.TotalSeconds),
                 "首次编译时 CPU 不间断转写，设备就绪后在分句边界切换且时间连续");

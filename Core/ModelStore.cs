@@ -3,7 +3,16 @@ using System.Security.Cryptography;
 
 namespace TingNote.Core;
 
-public sealed record Acceleration(bool Ready, string Detail);
+public enum InferenceDevice { NPU, GPU, CPU }
+
+public sealed record Acceleration(InferenceDevice Device, string Detail)
+{
+    public string Label => Device == InferenceDevice.CPU ? "CPU" : $"{Device} + CPU";
+    public bool ModelValid { get; internal init; } = true;
+
+    // The cached plan must never retain native models, sessions or tensors.
+    public Acceleration? Backup { get; internal init; }
+}
 
 public sealed class ModelStore(string root)
 {
@@ -27,31 +36,55 @@ public sealed class ModelStore(string root)
     private Task<Acceleration>? preparation;
     private string? preparing;
 
-    // Installation, selecting a folder, and upgrading an existing library all
-    // share one warm-up. Do not retain the model or its tensors while idle.
+    // Coalesce requests for one directory and serialize cold cache creation.
     public Task<Acceleration> PrepareAsync(string directory, bool retry = false)
     {
         lock (gate)
         {
-            if (preparation is { } active && preparing == directory &&
-                (!retry || !active.IsCompleted || active.Result.Ready)) return active;
+            if (preparation is { } active && string.Equals(preparing, directory, StringComparison.OrdinalIgnoreCase) &&
+                (!retry || !active.IsCompleted || active.Result.Device != InferenceDevice.CPU)) return active;
             var previous = preparation;
             preparing = directory;
             return preparation = Task.Run(async () =>
             {
                 if (previous is not null) await previous.ConfigureAwait(false);
-                try
-                {
-                    Verify(directory);
-                    using var engine = new NpuTransducer(directory);
-                    return new Acceleration(true, "Intel NPU 编码，CPU 解码");
-                }
+                try { Verify(directory); }
                 catch (Exception ex)
                 {
-                    return new Acceleration(false, "NPU 不可用，使用 CPU。" + ex.Message);
+                    return new Acceleration(InferenceDevice.CPU, ex.Message) { ModelValid = false };
                 }
+                return PrepareDevices(OpenVino.HasDiskCache, OpenVino.Probe, device =>
+                {
+                    // A first install may need both encoders compiled. Close one
+                    // completely before starting the other, even on self-test failure.
+                    using var check = new DeviceWorker(directory, device, _ => { }, 0);
+                });
             });
         }
+    }
+
+    internal static Acceleration PrepareDevices(Func<InferenceDevice, bool> cached,
+        Action<InferenceDevice> probe, Action<InferenceDevice> compile)
+    {
+        string? Prepare(InferenceDevice device, bool backup)
+        {
+            try
+            {
+                if (!cached(device)) compile(device);
+                else if (!backup) probe(device);
+                return null;
+            }
+            catch (Exception ex) { return $"{device} 不可用。{ex.Message} "; }
+        }
+
+        var npuError = Prepare(InferenceDevice.NPU, backup: false);
+        var gpuError = Prepare(InferenceDevice.GPU, backup: npuError is null);
+        var fallback = gpuError is null
+            ? new Acceleration(InferenceDevice.GPU, "GPU 编码，CPU 解码。" + npuError)
+            : new Acceleration(InferenceDevice.CPU, $"使用 CPU 转写。{npuError}{gpuError}");
+        return npuError is null
+            ? new Acceleration(InferenceDevice.NPU, "NPU 编码，CPU 解码。") { Backup = fallback }
+            : fallback;
     }
 
     public static bool Available(string folder)
@@ -112,8 +145,8 @@ public sealed class ModelStore(string root)
                 if (Directory.Exists(old)) Directory.Move(old, Folder);
                 throw;
             }
-            progress?.Report(100);
             _ = PrepareAsync(Folder, retry: true);
+            progress?.Report(100);
         }
         finally
         {

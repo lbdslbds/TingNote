@@ -28,6 +28,7 @@ public sealed partial class MainPage
         Banner.IsOpen = false;
         Work.Visibility = Visible(task is not null);
         WorkLabel.Text = task ?? "";
+        ToolTipService.SetToolTip(WorkLabel, null);
         UpdatePanels();
     }
 
@@ -69,7 +70,7 @@ public sealed partial class MainPage
             }), directory is null ? null : models.PrepareAsync(directory), device => queue.TryEnqueue(() =>
             {
                 if (capture != session || stopping || !session.Decoding) return;
-                liveDevice = device.Ready ? "实时转写 · NPU + CPU" : "实时转写 · CPU";
+                liveDevice = $"实时转写 · {device.Label}";
                 ToolTipService.SetToolTip(LiveState, device.Detail);
                 if (!session.Paused) LiveState.Text = liveDevice;
             }));
@@ -287,7 +288,7 @@ public sealed partial class MainPage
             }, token, preparation, device => queue.TryEnqueue(() =>
             {
                 if (token.IsCancellationRequested) return;
-                progress = device.Ready ? "正在转写 · NPU + CPU" : "正在转写 · CPU";
+                progress = $"正在转写 · {device.Label}";
                 WorkLabel.Text = progress;
                 ToolTipService.SetToolTip(WorkLabel, device.Detail);
             })), token);

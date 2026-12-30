@@ -6,11 +6,12 @@ namespace TingNote.Core;
 
 // One 480 ms X-ASR step consumes 48 log-mel frames with 13 frames of
 // right context. The verified encoder returns 12 steps plus 116 state tensors.
-internal sealed class NpuTransducer : IDisposable
+internal sealed class AcceleratedTransducer : ITransducer
 {
     private const int Features = LogMel.Bins, Window = 61, Advance = 48, Hidden = 512;
     private const int StepSamples = 4 * LogMel.Shift, PauseSteps = 20, MaxSteps = 24 * StreamingAsr.Rate / StepSamples;
-    private readonly OpenVino runtime = new();
+    private readonly Session runtime;
+    private readonly Action<Recognition> deliver;
     private readonly Request encoder, decoder, joiner;
     private readonly Tensor features, encoded, context, decoded, acoustic, prediction, logits;
     private readonly (Tensor Input, Tensor Output)[] states = new (Tensor, Tensor)[116];
@@ -22,27 +23,23 @@ internal sealed class NpuTransducer : IDisposable
     private long samples, step, origin;
     public long CommittedSamples { get; private set; }
     private double first, logScore;
-    internal static string Cache => Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "TingNote", "NpuCache");
 
-    internal NpuTransducer(string directory)
+    internal AcceleratedTransducer(string directory, InferenceDevice device, Action<Recognition> deliver, long offset = 0)
     {
+        this.deliver = deliver;
+        runtime = new(directory, device);
         try
         {
             tokens = File.ReadAllLines(Path.Combine(directory, "tokens.txt"));
             for (int i = 0; i < tokens.Length; i++)
                 tokens[i] = tokens[i][..tokens[i].LastIndexOf(' ')].Replace('▁', ' ');
 
-            // Explicit devices. Small, sequential decoder and joiner requests
-            // are faster on CPU than round trips to the accelerator.
-            decoder = runtime.Cpu(Path.Combine(directory, "decoder.onnx"));
-            joiner = runtime.Cpu(Path.Combine(directory, "joiner.int8.onnx"));
+            (encoder, decoder, joiner) = (runtime.Encoder, runtime.Decoder, runtime.Joiner);
             context = runtime.Buffer(decoder, 0);
             decoded = runtime.Buffer(decoder, 0, true);
             acoustic = runtime.Buffer(joiner, 0);
             prediction = runtime.Buffer(joiner, 1);
             logits = runtime.Buffer(joiner, 0, true);
-            encoder = runtime.Npu(EncoderGraph.CachedEncoder(directory, Cache), Cache);
             features = runtime.Buffer(encoder, 0);
             encoded = runtime.Buffer(encoder, 0, true);
             for (int i = 0; i < states.Length; i++)
@@ -57,19 +54,19 @@ internal sealed class NpuTransducer : IDisposable
                 prediction.Floats.Length != Hidden || logits.Floats.Length != tokens.Length)
                 throw new InvalidDataException("X-ASR 输入输出不匹配。");
 
-            // Confirm actual execution on NPU before advertising it in the UI.
+            // Check the state advance as well as the numerical output.
             foreach (var state in states) state.Input.Bytes.Clear();
             features.Floats.Fill(-15.942385f);
             encoder.Run();
             if (MemoryMarshal.Read<long>(states[^1].Output.Bytes) != Advance / 2 ||
                 encoded.Floats.ContainsAnyExceptInRange(-65504f, 65504f))
-                throw new InvalidDataException("NPU 自检失败。");
-            Reset(0);
+                throw new InvalidDataException($"{device} 自检失败。");
+            Reset(offset);
         }
         catch { Dispose(); throw; }
     }
 
-    public void Reset(long offset)
+    private void Reset(long offset)
     {
         foreach (var state in states) state.Input.Bytes.Clear();
         MemoryMarshal.Cast<byte, long>(context.Bytes)[1] = -1;
@@ -90,7 +87,9 @@ internal sealed class NpuTransducer : IDisposable
         decoded.Bytes.CopyTo(prediction.Bytes);
     }
 
-    internal void Accept(ReadOnlySpan<short> input, Action<Recognition> deliver, bool padding = false)
+    public void Accept(ReadOnlySpan<short> input) => Process(input, padding: false);
+
+    private void Process(ReadOnlySpan<short> input, bool padding)
     {
         while (!input.IsEmpty)
         {
@@ -106,25 +105,28 @@ internal sealed class NpuTransducer : IDisposable
             pcm.AsSpan(LogMel.Shift).CopyTo(pcm);
             filled -= LogMel.Shift;
             if (++frames != Window) continue;
-            Decode(deliver);
+            Decode();
             features.Floats[(Advance * Features)..].CopyTo(features.Floats);
             frames -= Advance;
         }
     }
 
-    private void Decode(Action<Recognition> deliver)
+    private void Decode()
     {
         encoder.Run();
+        if (encoded.Floats.ContainsAnyExceptInRange(-65504f, 65504f))
+            throw new InferenceException("编码器输出异常。");
         foreach (var state in states) state.Output.Bytes.CopyTo(state.Input.Bytes);
         for (int i = 0; i < Advance / 4; i++, step++)
         {
             encoded.Floats.Slice(i * Hidden, Hidden).CopyTo(acoustic.Floats);
             joiner.Run();
             var scores = logits.Floats;
+            if (scores.ContainsAnyExceptInRange(float.MinValue, float.MaxValue))
+                throw new InferenceException("解码分数异常。");
             int best = 0;
             for (int j = 1; j < scores.Length; j++)
                 if (scores[j] > scores[best]) best = j;
-            if (!float.IsFinite(scores[best])) throw new InferenceException("NPU 输出异常。");
             sinceBoundary++;
             if (best == 0 || tokens[best] == "<unk>") { blanks++; continue; }
             // X-ASR often emits the previous sentence's punctuation only when
@@ -132,7 +134,7 @@ internal sealed class NpuTransducer : IDisposable
             var piece = tokens[best].AsSpan();
             bool punctuation = piece.Trim() is [var mark] && "，。！？；：、,!?;:.".Contains(mark);
             bool boundary = blanks >= PauseSteps && emitted > 0;
-            if (boundary && !punctuation) Report(deliver, true);
+            if (boundary && !punctuation) Report(true);
             blanks = 0;
             Predict(best);
             if (punctuation && emitted == 0) continue;
@@ -143,14 +145,14 @@ internal sealed class NpuTransducer : IDisposable
             if (piece[0] == ' ' && (text.Length == 0 || text[^1] > 127 || piece.Length > 1 &&
                 (piece[1] > 127 || char.IsPunctuation(piece[1])))) piece = piece[1..];
             text.Append(piece);
-            if (boundary && punctuation) Report(deliver, true);
+            if (boundary && punctuation) Report(true);
         }
         bool end = blanks >= (emitted == 0 ? 50 : 75) || sinceBoundary >= MaxSteps ||
             (blanks >= PauseSteps && text.Length > 0 && "。！？.!?".Contains(text[^1]));
-        Report(deliver, end);
+        Report(end);
     }
 
-    private void Report(Action<Recognition> deliver, bool end)
+    private void Report(bool end)
     {
         if (emitted > 0 && text.Length != 0)
             deliver(new(new(first, text.ToString(), Math.Exp(logScore / emitted)), end));
@@ -165,13 +167,19 @@ internal sealed class NpuTransducer : IDisposable
         logScore = 0;
     }
 
-    public void Finish(Action<Recognition> deliver)
+    public void Break()
+    {
+        Finish();
+        Reset(samples);
+    }
+
+    public void Finish()
     {
         if (samples == origin) return;
         Span<short> silence = stackalloc short[1600];
         silence.Clear();
-        for (int i = 0; i < 10; ++i) Accept(silence, deliver, padding: true);
-        Report(deliver, true);
+        for (int i = 0; i < 10; ++i) Process(silence, padding: true);
+        Report(true);
     }
 
     public void Dispose() => runtime.Dispose();

@@ -58,11 +58,12 @@ public sealed partial class MainPage : Page
     private async void PrepareModel()
     {
         var directory = models.Resolve(prefs);
+        ToolTipService.SetToolTip(ModelState, null);
         if (!ModelStore.Available(directory)) { ModelState.Text = "未安装模型"; return; }
-        ModelState.Text = "准备 NPU…";
+        ModelState.Text = "准备推理设备…";
         var device = await models.PrepareAsync(directory);
         if (models.Resolve(prefs) != directory) return;
-        ModelState.Text = device.Ready ? "NPU 已就绪" : "CPU 已就绪";
+        ModelState.Text = device.ModelValid ? $"首选 {device.Device}" : "模型校验失败";
         ToolTipService.SetToolTip(ModelState, device.Detail);
     }
 

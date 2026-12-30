@@ -17,12 +17,15 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.1" />
   </ItemGroup>
   <ItemGroup Condition="'$(PkgOpenVINO_runtime_win)' != ''">
-    <OpenVinoNative Include="openvino;openvino_c;openvino_onnx_frontend;openvino_ir_frontend;openvino_intel_npu_plugin;openvino_intel_npu_compiler_loader;openvino_intel_npu_compiler;openvino_intel_npu_vm_runtime;openvino_intel_cpu_plugin;tbb12;tbbmalloc;tbbbind_2_5" />
+    <OpenVinoNative Include="openvino;openvino_c;openvino_onnx_frontend;openvino_ir_frontend;openvino_intel_npu_plugin;openvino_intel_npu_compiler_loader;openvino_intel_npu_compiler;openvino_intel_npu_vm_runtime;openvino_intel_gpu_plugin;openvino_intel_cpu_plugin;tbb12;tbbmalloc;tbbbind_2_5" />
     <Content Include="@(OpenVinoNative->'$(PkgOpenVINO_runtime_win)\runtimes\win-x64\native\%(Identity).dll')"
              Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(PkgOpenVINO_runtime_win)\licenses\**\*" Link="notices\OpenVINO\%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\notices\OnnxSharp.txt;..\notices\Google.Protobuf.txt" Link="notices\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TingNote.Tests" />
   </ItemGroup>
 </Project>

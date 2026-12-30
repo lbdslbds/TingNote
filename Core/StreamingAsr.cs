@@ -7,72 +7,107 @@ namespace TingNote.Core;
 
 public sealed record Recognition(Segment Sentence, bool Final);
 
+internal interface ITransducer : IDisposable
+{
+    long CommittedSamples { get; }
+    void Accept(ReadOnlySpan<short> input);
+    void Break();
+    void Finish();
+}
+
 // Native handles belong to a single decoding worker. Never call from the audio callback.
 public sealed class StreamingAsr : IDisposable
 {
     public const int Rate = 16000;
-    private readonly string directory;
-    private readonly Action<Recognition> deliver;
+    public static bool TryRunWorker(string[] args) => DeviceWorker.TryRun(args);
+    private readonly Func<Acceleration, long, ITransducer> open;
     private readonly Action<Acceleration>? status;
     private Task<Acceleration>? pending;
-    private CpuTransducer? cpu;
-    private NpuTransducer? npu;
+    private Acceleration? backup;
+    private ITransducer? engine;
+    private InferenceDevice device;
+    private string failures = "";
     private short[]? replay;
     private long samples, replayStart;
     private bool finished;
 
     public StreamingAsr(string directory, Action<Recognition> deliver,
         Task<Acceleration>? preparation = null, Action<Acceleration>? status = null)
+        : this(Factory(directory, deliver), preparation, status) { }
+
+    internal static Func<Acceleration, long, ITransducer> Factory(string directory, Action<Recognition> deliver)
     {
         ModelStore.Verify(directory);
-        this.directory = directory;
-        this.deliver = deliver;
-        this.status = status;
-        pending = preparation;
-        if (preparation is { IsCompleted: false })
-        {
-            StartCpu(0, "正在准备 NPU，暂用 CPU");
-            return;
-        }
-        SelectBackend();
+        return (selected, offset) => new DeviceWorker(directory, selected.Device, deliver, offset);
     }
 
-    private void SelectBackend()
+    internal StreamingAsr(Func<Acceleration, long, ITransducer> open,
+        Task<Acceleration>? preparation, Action<Acceleration>? status)
     {
-        var result = pending?.GetAwaiter().GetResult();
-        pending = null;
-        if (result is not { Ready: false })
+        this.open = open;
+        this.status = status;
+        try
         {
-            try
+            if (preparation is { IsCompleted: false })
             {
-                npu = new NpuTransducer(directory);
-                if (samples > 0) npu.Reset(samples);
+                pending = preparation;
+                SelectBackend(new(InferenceDevice.CPU, "正在准备加速设备，暂用 CPU。"), 0);
             }
+            else SelectBackend(preparation is null ? new Acceleration(InferenceDevice.NPU, "NPU 编码，CPU 解码。")
+            {
+                Backup = new(InferenceDevice.GPU, "GPU 编码，CPU 解码。")
+            } : Prepared(preparation), 0);
+        }
+        catch { Dispose(); throw; }
+    }
+
+    private static Acceleration Prepared(Task<Acceleration> task) => task.IsCompletedSuccessfully
+        ? task.Result
+        : new(InferenceDevice.CPU, "加速设备准备失败，使用 CPU。" + task.Exception?.GetBaseException().Message);
+
+    private void SelectBackend(Acceleration? plan, long offset)
+    {
+        // Release all requests, tensors and model handles before opening the
+        // next backend. Only an unchanged temporary CPU session can be reused.
+        if (device != InferenceDevice.CPU || plan?.Device != InferenceDevice.CPU)
+        {
+            engine?.Dispose();
+            engine = null;
+        }
+
+        while (plan is { Device: not InferenceDevice.CPU })
+        {
+            try { engine = open(plan, offset); }
             catch (Exception ex)
             {
-                npu?.Dispose();
-                npu = null;
-                result = new(false, "NPU 初始化失败，使用 CPU。" + ex.Message);
+                failures += $"{plan.Device} 初始化失败。{ex.Message} ";
+                plan = plan.Backup;
+                continue;
             }
-        }
-        if (npu is null)
-        {
-            StartCpu(samples, result!.Detail);
+            device = plan.Device;
+            backup = plan.Backup;
+            replayStart = offset;
+            // Retain just one unfinished utterance (24 s) and encoder lookahead.
+            replay ??= new short[25 * Rate];
+            status?.Invoke(new(device, plan.Detail + failures));
             return;
         }
-        cpu?.Dispose();
-        cpu = null;
-        replayStart = samples;
-        // Only the current utterance (24 s limit) and encoder lookahead are
-        // needed to recover from a device loss without duplicating final lines.
-        replay = new short[25 * Rate];
-        status?.Invoke(new(true, "Intel NPU 编码，CPU 解码"));
+
+        plan ??= new(InferenceDevice.CPU, "使用 CPU 转写。");
+        engine ??= open(plan, offset);
+        device = InferenceDevice.CPU;
+        backup = null;
+        replay = null;
+        status?.Invoke(new(device, plan.Detail + failures));
     }
 
-    private void StartCpu(long offset, string reason)
+    private void UsePreparedDevice(bool paused)
     {
-        cpu ??= new CpuTransducer(directory, deliver, offset);
-        status?.Invoke(new(false, reason));
+        if (pending is not { IsCompleted: true }) return;
+        var plan = Prepared(pending);
+        pending = null;
+        if (!paused && plan.Device != InferenceDevice.CPU) engine!.Break();
+        SelectBackend(plan, samples);
     }
 
     public void Accept(ReadOnlySpan<byte> pcm)
@@ -83,72 +118,76 @@ public sealed class StreamingAsr : IDisposable
         {
             var chunk = input[..Math.Min(input.Length, 1280)];
             input = input[chunk.Length..];
-            if (cpu is not null)
-            {
-                cpu.Accept(chunk);
-                samples += chunk.Length;
-                if (pending is { IsCompleted: true } && cpu.Boundary)
-                {
-                    // Flush buffered lookahead before changing devices.
-                    if (pending.Result.Ready) cpu.Break();
-                    SelectBackend();
-                }
-                continue;
-            }
-            chunk.CopyTo(replay.AsSpan((int)(samples - replayStart)));
+            if (device != InferenceDevice.CPU)
+                chunk.CopyTo(replay.AsSpan((int)(samples - replayStart)));
             samples += chunk.Length;
-            try
-            {
-                npu!.Accept(chunk, deliver);
-                long committed = npu.CommittedSamples;
-                if (committed > replayStart)
-                {
-                    replay.AsSpan((int)(committed - replayStart), (int)(samples - committed)).CopyTo(replay);
-                    replayStart = committed;
-                }
-            }
-            catch (InferenceException ex) { Recover(ex); }
+            Feed(chunk);
+            if (pending is not null && engine!.CommittedSamples == samples) UsePreparedDevice(paused: false);
         }
     }
 
-    private void Recover(InferenceException error)
+    private void Feed(ReadOnlySpan<short> chunk)
     {
-        long offset = npu!.CommittedSamples;
-        npu.Dispose();
-        npu = null;
-        StartCpu(offset, "NPU 推理中断，已切换至 CPU。" + error.Message);
-        cpu!.Accept(replay.AsSpan((int)(offset - replayStart), (int)(samples - offset)));
-        replay = null;
+        while (true)
+        {
+            try { engine!.Accept(chunk); }
+            catch (InferenceException ex) when (device != InferenceDevice.CPU)
+            {
+                // The backup can itself fail partway through replay.
+                chunk = Recover(ex);
+                continue;
+            }
+            if (device != InferenceDevice.CPU) TrimReplay();
+            return;
+        }
+    }
+
+    private void TrimReplay()
+    {
+        long committed = engine!.CommittedSamples;
+        if (committed <= replayStart) return;
+        replay.AsSpan((int)(committed - replayStart), (int)(samples - committed)).CopyTo(replay);
+        replayStart = committed;
+    }
+
+    private ReadOnlySpan<short> Recover(InferenceException error)
+    {
+        // Even a failing request may have delivered final lines before the fault.
+        TrimReplay();
+        var tail = replay.AsSpan(0, (int)(samples - replayStart));
+        failures += $"{device} 推理中断。{error.Message} ";
+        SelectBackend(backup, replayStart);
+        return tail;
     }
 
     public void Break()
     {
         ObjectDisposedException.ThrowIf(finished, this);
-        FlushNpu();
-        if (npu is not null)
-        {
-            try { npu.Reset(samples); replayStart = samples; }
-            catch (InferenceException ex) { Recover(ex); }
-        }
-        else
-        {
-            cpu!.Break();
-            if (pending is { IsCompleted: true }) SelectBackend();
-        }
-    }
-
-    private void FlushNpu()
-    {
-        try { npu?.Finish(deliver); }
-        catch (InferenceException ex) { Recover(ex); }
+        Flush(finish: false);
+        replayStart = samples;
+        UsePreparedDevice(paused: true);
     }
 
     public void Finish()
     {
         if (finished) return;
         finished = true;
-        FlushNpu();
-        cpu?.Finish();
+        try { Flush(finish: true); }
+        finally { Dispose(); }
+    }
+
+    private void Flush(bool finish)
+    {
+        while (true)
+        {
+            try
+            {
+                if (finish) engine!.Finish();
+                else engine!.Break();
+                return;
+            }
+            catch (InferenceException ex) when (device != InferenceDevice.CPU) { Feed(Recover(ex)); }
+        }
     }
 
     public static void Transcribe(string folder, string path, Action<Recognition> deliver, CancellationToken token,
@@ -171,17 +210,19 @@ public sealed class StreamingAsr : IDisposable
     public void Dispose()
     {
         finished = true;
-        npu?.Dispose();
-        cpu?.Dispose();
+        engine?.Dispose();
+        engine = null;
+        pending = null;
+        backup = null;
         replay = null;
     }
 }
 
-// The original sherpa-onnx path is retained for machines without an Intel NPU.
-internal sealed class CpuTransducer : IDisposable
+// The final fallback is independent of OpenVINO and its device plugins.
+internal sealed class CpuTransducer : ITransducer
 {
     private const int Rate = StreamingAsr.Rate;
-    public bool Boundary { get; private set; }
+    public long CommittedSamples { get; private set; }
     private nint recognizer, stream;
     private readonly Action<Recognition> deliver;
     private long samples, streamStart;
@@ -189,7 +230,7 @@ internal sealed class CpuTransducer : IDisposable
 
     public CpuTransducer(string directory, Action<Recognition> deliver, long offset)
     {
-        samples = streamStart = offset;
+        samples = streamStart = CommittedSamples = offset;
         this.deliver = deliver;
         var strings = new List<nint>();
         nint Str(string text)
@@ -224,12 +265,11 @@ internal sealed class CpuTransducer : IDisposable
     public void Accept(ReadOnlySpan<short> input)
     {
         ObjectDisposedException.ThrowIf(stream == 0 || finished, this);
-        Boundary = false;
-        samples += input.Length;
         Span<float> floats = stackalloc float[1280];
         while (!input.IsEmpty)
         {
             int count = Math.Min(floats.Length, input.Length);
+            samples += count;
             for (int i = 0; i < count; ++i) floats[i] = input[i] / 32768f;
             Send(floats[..count]);
             Decode();
@@ -245,7 +285,7 @@ internal sealed class CpuTransducer : IDisposable
         SherpaOnnxDestroyOnlineStream(stream);
         stream = SherpaOnnxCreateOnlineStream(recognizer);
         if (stream == 0) throw new InvalidOperationException("无法继续转写。");
-        streamStart = samples;
+        streamStart = CommittedSamples = samples;
         finished = false;
     }
 
@@ -273,8 +313,11 @@ internal sealed class CpuTransducer : IDisposable
             var current = Read();
             bool end = SherpaOnnxOnlineStreamIsEndpoint(recognizer, stream) != 0;
             if (current.Text.Length > 0) deliver(new(current, end));
-            Boundary = end;
-            if (end) SherpaOnnxOnlineStreamReset(recognizer, stream);
+            if (end)
+            {
+                CommittedSamples = samples;
+                SherpaOnnxOnlineStreamReset(recognizer, stream);
+            }
         }
     }
 

@@ -23,10 +23,12 @@ internal static class EncoderGraph
         return model;
     }
 
+    internal static string CachePath(string cache) => Path.Combine(cache, "encoder-v1.onnx");
+
     internal static string CachedEncoder(string directory, string cache)
     {
         Directory.CreateDirectory(cache);
-        string path = Path.Combine(cache, "encoder-v1.onnx");
+        string path = CachePath(cache);
         if (File.Exists(path))
         {
             using var existing = File.OpenRead(path);
@@ -39,7 +41,7 @@ internal static class EncoderGraph
             using (var stream = File.Create(temp)) graph.WriteTo(stream);
             using (var check = File.OpenRead(temp))
                 if (Convert.ToHexString(SHA256.HashData(check)) != ConvertedHash)
-                    throw new InvalidDataException("NPU 编码器转换结果与指定模型不符。");
+                    throw new InvalidDataException("X-ASR 编码器转换结果与指定模型不符。");
             File.Move(temp, path, overwrite: true);
             return path;
         }
