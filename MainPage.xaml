@@ -122,6 +122,16 @@
                         <FontIcon Grid.Column="2" Glyph="&#xE70D;" FontSize="12" />
                     </Grid>
                 </Button>
+                <Grid x:Name="NoisePanel" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9" Padding="8,0,4,0">
+                    <FontIcon Glyph="&#xE9D9;" FontSize="17" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                        <TextBlock Text="输入降噪" />
+                        <TextBlock x:Name="NoiseState" Style="{StaticResource Hint}" TextWrapping="NoWrap"
+                                   TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="NoiseSwitch" Grid.Column="2" AutomationProperties.Name="输入降噪"
+                                  OnContent="开" OffContent="关" MinWidth="0" Toggled="Noise_Toggled" />
+                </Grid>
                 <Button x:Name="Settings" AutomationProperties.Name="设置" Click="Settings_Click" HorizontalAlignment="Stretch"
                         HorizontalContentAlignment="Stretch" Style="{StaticResource SubtleButtonStyle}" Padding="8,10">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="9">

@@ -12,6 +12,7 @@ public sealed class Capture : IDisposable
     private readonly Channel<byte[]> audio = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(750)
         { SingleReader = true, SingleWriter = true });
     private readonly WaveFileWriter writer;
+    private readonly NoiseReduction? noise;
     private readonly Action<string> warning;
     private readonly object sync = new();
     private Task decoder = Task.CompletedTask;
@@ -29,12 +30,27 @@ public sealed class Capture : IDisposable
     public bool Decoding => decoding;
     public bool Paused => input is null && !closed;
 
-    public Capture(string path, Action<string> warning, IWaveIn source)
+    public Capture(string path, Action<string> warning, IWaveIn source, ReuseStore? reuse = null,
+        Action<NoiseStatus>? noiseStatus = null)
+        : this(path, warning, source, reuse == null ? null :
+            (device, token) => new ReuseWorker(reuse.Folder, reuse.Cache, device, token), noiseStatus) { }
+
+    internal Capture(string path, Action<string> warning, IWaveIn source,
+        Func<InferenceDevice, CancellationToken, IReuseWorker>? factory, Action<NoiseStatus>? noiseStatus)
     {
         this.warning = warning;
         input = source;
         try { writer = new WaveFileWriter(path, input.WaveFormat); }
         catch { input.Dispose(); throw; }
+        if (factory != null) noise = new(factory, Commit, warning, noiseStatus);
+    }
+
+    public void SetNoiseReduction(bool enabled)
+    {
+        lock (sync)
+        {
+            if (!closed && stopping == 0) noise?.SetEnabled(enabled);
+        }
     }
 
     private void Attach(IWaveIn source)
@@ -94,10 +110,9 @@ public sealed class Capture : IDisposable
             if (previous is null || closed || stopping != 0) return;
             input = null;
             Volatile.Write(ref level, 0);
-            if (decoding) Enqueue([]);
+            Boundary();
         }
         Retire(previous);
-        writer.Flush();
     }
 
     public void Resume(IWaveIn source)
@@ -137,7 +152,7 @@ public sealed class Capture : IDisposable
                 previous = input;
                 input = source;
                 Volatile.Write(ref level, 0);
-                if (decoding) Enqueue([]);
+                Boundary();
             }
         }
         catch { source.Dispose(); throw; }
@@ -182,12 +197,33 @@ public sealed class Capture : IDisposable
             {
                 if (closed || !ReferenceEquals(sender, input) || e.BufferSpan.IsEmpty) return;
                 var data = e.BufferSpan;
-                writer.Write(data);
-                long total = Interlocked.Add(ref bytes, data.Length);
-                if (total % 64000 < data.Length) writer.Flush();
+                Interlocked.Add(ref bytes, data.Length);
                 Volatile.Write(ref level, Waveform.Append(MemoryMarshal.Cast<byte, short>(data)));
-                if (decoding) Enqueue(data.ToArray());
+                if (noise is null) Commit(data);
+                else noise.Write(data);
             }
+        }
+        catch (Exception ex)
+        {
+            if (stopped.TrySetResult()) warning("录音文件写入失败。" + ex.Message);
+        }
+    }
+
+    private void Boundary()
+    {
+        if (noise is null) Commit([]);
+        else noise.Break();
+    }
+
+    // WAV and recognition always consume the same ordered PCM. The meter
+    // and elapsed clock above stay live even during an inference request.
+    private void Commit(ReadOnlySpan<byte> data)
+    {
+        try
+        {
+            if (!data.IsEmpty) writer.Write(data);
+            if (data.IsEmpty || writer.Length % 64000 < data.Length) writer.Flush();
+            if (decoding) Enqueue(data.ToArray());
         }
         catch (Exception ex)
         {
@@ -208,7 +244,12 @@ public sealed class Capture : IDisposable
                 }
             }
             catch (TimeoutException) { warning("麦克风停止超时，请检查最后一段录音。"); }
-            finally { Dispose(); }
+            finally
+            {
+                lock (sync) closed = true;
+                try { if (noise != null) await noise.FinishAsync(); }
+                finally { Release(); }
+            }
         }
         await decoder;
         await Task.WhenAll(releasing);
@@ -221,6 +262,12 @@ public sealed class Capture : IDisposable
             if (closed) return;
             closed = true;
         }
+        Release();
+    }
+
+    private void Release()
+    {
+        noise?.Dispose();
         audio.Writer.TryComplete();
         try { input?.Dispose(); }
         finally

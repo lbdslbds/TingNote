@@ -11,6 +11,25 @@ static void Check(bool passed, string name)
 }
 
 var root = Path.Combine(Path.GetTempPath(), "TingNoteTests-" + Guid.NewGuid().ToString("N"));
+if (args is ["--check-reuse-live", var reuseFolder, var asrFolder, var speech])
+{
+    var sandbox = new Library(root);
+    try { await ReuseChecks.Live(sandbox, reuseFolder, asrFolder, speech, Check); }
+    finally
+    {
+        // OpenVINO marks cached blobs read-only on Windows.
+        if (Directory.Exists(sandbox.Reuse.Cache))
+            foreach (var blob in Directory.EnumerateFiles(sandbox.Reuse.Cache, "*.blob", SearchOption.AllDirectories))
+                File.SetAttributes(blob, FileAttributes.Normal);
+        Directory.Delete(root, true);
+    }
+    return;
+}
+if (args is ["--check-reuse", var weights, var deviceName, var wavPath])
+{
+    ReuseChecks.Local(weights, deviceName, wavPath, Check);
+    return;
+}
 if (args is ["--check-horizon", var horizon, ..])
 {
     HorizonChecks.Run(Path.GetFullPath(horizon), args[2..], Check);
@@ -95,6 +114,7 @@ try
 {
     var library = new Library(root);
     DeviceChecks.Offline(Check);
+    await ReuseChecks.Offline(library, Check);
     var active = new Note();
     library.Save(active);
     var rows = new List<LineItem>();

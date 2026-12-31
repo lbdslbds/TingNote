@@ -36,6 +36,23 @@
                         <HyperlinkButton Content="查看模型下载地址" NavigateUri="https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models" Padding="0" />
                     </StackPanel>
                 </Border>
+                <TextBlock Text="输入降噪" Style="{StaticResource SectionTitle}" Margin="0,5,0,0" />
+                <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="14">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="NVIDIA NemotronLabs RE-USE" FontWeight="SemiBold" />
+                        <TextBlock x:Name="ReuseHint" Style="{StaticResource Hint}" />
+                        <ProgressBar x:Name="ReuseProgress" Visibility="Collapsed" AutomationProperties.Name="降噪模型安装进度" />
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="ReuseDownload" Click="ReuseDownload_Click" Content="下载降噪模型" />
+                            <Button x:Name="ReuseImport" Click="ReuseImport_Click" Content="从本地目录导入" />
+                        </StackPanel>
+                        <TextBlock Text="可在麦克风下方随时切换。降噪会影响录音和转写，可能削弱其他人声。加载较慢时保留原声。"
+                                   Style="{StaticResource Hint}" />
+                        <HyperlinkButton Content="查看 NVIDIA 模型与许可" Padding="0"
+                                         NavigateUri="https://huggingface.co/nvidia/NVIDIA-NemotronLabs-RE-USE" />
+                    </StackPanel>
+                </Border>
                 <TextBlock Text="课堂提醒" Style="{StaticResource SectionTitle}" Margin="0,5,0,0" />
                 <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="14">

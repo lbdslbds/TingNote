@@ -52,6 +52,7 @@ public sealed partial class MainPage : Page
         _ = Guard(() => LoadMicrophones(false));
         RefreshGroups();
         PrepareModel();
+        ResetNoiseSwitch();
         clock.Start();
     }
 
@@ -234,6 +235,7 @@ public sealed partial class MainPage : Page
         if (current is null) UpdateWelcome();
         else if (current.Segments.Count == 0) UpdatePanels();
         PrepareModel();
+        ResetNoiseSwitch();
     });
 
     private void Prepare_Click(object sender, RoutedEventArgs e)

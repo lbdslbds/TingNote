@@ -13,10 +13,40 @@ public sealed partial class MainPage
     private CancellationTokenSource? cancellation;
     private TaskCompletionSource? operation;
     private bool stopping, registered;
+    private bool updatingNoise;
     private string liveDevice = "";
     private Events? detector;
     private DateTimeOffset nextReview;
     public bool Busy => operation is not null;
+
+    private void ResetNoiseSwitch()
+    {
+        bool installed = library.Reuse.Installed;
+        NoiseSwitch.IsEnabled = installed && !Busy;
+        ShowNoise(new(installed && prefs.NoiseReduction,
+            installed ? "RE-USE" : "请在设置中安装", ""));
+    }
+
+    private void ShowNoise(NoiseStatus state)
+    {
+        updatingNoise = true;
+        NoiseSwitch.IsOn = state.Enabled;
+        updatingNoise = false;
+        NoiseState.Text = state.Label;
+        ToolTipService.SetToolTip(NoisePanel,
+            "NVIDIA NemotronLabs RE-USE · 开启后保存和转写降噪后的声音。" +
+            (state.Detail.Length == 0 ? "" : "\n" + state.Detail));
+    }
+
+    private void Noise_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (!loaded || updatingNoise || stopping) return;
+        bool enabled = NoiseSwitch.IsOn;
+        capture?.SetNoiseReduction(enabled);
+        prefs = prefs with { NoiseReduction = enabled };
+        try { library.Save(prefs); }
+        catch (Exception ex) { Warn("无法记住降噪设置。" + ex.Message); }
+    }
 
     private void Begin(string? task = null)
     {
@@ -25,6 +55,7 @@ public sealed partial class MainPage
         NewRecording.IsEnabled = Settings.IsEnabled = Groups.IsEnabled = Search.IsEnabled =
             Notes.IsEnabled = AddGroup.IsEnabled = ManageGroups.IsEnabled = More.IsEnabled = Edit.IsEnabled = false;
         MicrophoneButton.IsEnabled = capture is not null;
+        NoiseSwitch.IsEnabled = capture is not null && library.Reuse.Installed;
         Banner.IsOpen = false;
         Work.Visibility = Visible(task is not null);
         WorkLabel.Text = task ?? "";
@@ -42,6 +73,7 @@ public sealed partial class MainPage
         NewRecording.IsEnabled = Settings.IsEnabled = Groups.IsEnabled = Search.IsEnabled =
             Notes.IsEnabled = AddGroup.IsEnabled = ManageGroups.IsEnabled = More.IsEnabled = Edit.IsEnabled = true;
         MicrophoneButton.IsEnabled = true;
+        ResetNoiseSwitch();
         Work.Visibility = Visibility.Collapsed;
         UpdatePanels();
     }
@@ -55,8 +87,14 @@ public sealed partial class MainPage
         var queue = DispatcherQueue;
         try
         {
+            var reuse = library.Reuse;
             var session = capture = new Capture(path, message => queue.TryEnqueue(() => Warn(message)),
-                Microphones.Open(prefs.MicrophoneId));
+                Microphones.Open(prefs.MicrophoneId), reuse.Installed ? reuse : null,
+                state => queue.TryEnqueue(() =>
+                {
+                    if (capture != null && current == note && !stopping) ShowNoise(state);
+                }));
+            if (reuse.Installed && prefs.NoiseReduction) session.SetNoiseReduction(true);
             ToolTipService.SetToolTip(LiveState, null);
             detector = new Events(prefs);
             transcript = new LiveTranscript(note, prefs.TranscriptThreshold, AppendLine);
@@ -233,7 +271,7 @@ public sealed partial class MainPage
     {
         if (stopping || capture is not { } session || current is not { } note) return;
         stopping = true;
-        Stop.IsEnabled = Pause.IsEnabled = MicrophoneButton.IsEnabled = false;
+        Stop.IsEnabled = Pause.IsEnabled = MicrophoneButton.IsEnabled = NoiseSwitch.IsEnabled = false;
         LiveState.Text = "保存中…";
         cancellation?.Cancel();
         try

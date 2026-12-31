@@ -132,7 +132,7 @@ internal sealed class DeviceWorker : ITransducer
     // anonymous pipes. Audio never needs to be staged in another file.
     internal static bool TryRun(string[] args)
     {
-        if (args is not [Mode]) return HorizonWorker.TryRun(args);
+        if (args is not [Mode]) return HorizonWorker.TryRun(args) || ReuseWorker.TryRun(args);
         if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return true;
         using var input = new BinaryReader(Console.OpenStandardInput(), Encoding.UTF8);
         using var output = new BinaryWriter(new BufferedStream(Console.OpenStandardOutput()), Encoding.UTF8);

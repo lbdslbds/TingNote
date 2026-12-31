@@ -26,6 +26,7 @@
              CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="ReuseKernels.cl" />
     <InternalsVisibleTo Include="TingNote.Tests" />
   </ItemGroup>
 </Project>

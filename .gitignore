@@ -56,6 +56,10 @@ Generated\ Files/
 # Local and private data
 *.onnx
 *.onnx.data
+*.safetensors
+*.pt
+*.pth
+*.ckpt
 *.blob
 *.cl_cache
 *.model

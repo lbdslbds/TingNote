@@ -16,6 +16,16 @@
 
 录音时，底部显示滚动波形和时间刻度。红线表示当前录音位置，左侧竖条越高代表该时刻声音越强。暂停时波形和计时一起停止，继续录音时从同一位置接上。
 
+## 输入降噪
+
+在 **设置 → 输入降噪** 下载 [NVIDIA NemotronLabs RE-USE](https://huggingface.co/nvidia/NVIDIA-NemotronLabs-RE-USE/tree/31f82f2efad1095034492f236e8dac9239ba713b)（约 39 MB），或导入包含官方 `model.safetensors` 的目录。听记校验文件大小和 SHA-256，将权重安装到 `%LOCALAPPDATA%\TingNote\Models\NVIDIA-NemotronLabs-RE-USE`。便携包不含权重或编译缓存。无需安装 Python，音频在本机处理。
+
+麦克风下方的 **输入降噪** 默认关闭，听记会记住你的选择。开始录音前、录音中或暂停时都能切换。不需要安装转写模型。开启后，保存的 WAV 和实时转写都使用降噪结果，关闭后新输入保留原声。切换不会截断当前句子或重启麦克风。已写入的部分保持不变，降噪段不另存原声。多人同时讲话时，模型可能削弱次要说话人。底部波形始终显示麦克风输入。
+
+降噪独立按 **NPU → GPU → CPU** 选择设备。开关下方显示实际组合。OpenVINO 在首选设备上执行编解码和矩阵投影，Mamba 状态更新优先使用 OpenCL GPU，缺少 OpenCL 时由 CPU 处理。仅有非 Intel GPU 时，可由 OpenCL GPU 处理状态更新、CPU 执行其余网络。音频频谱转换由 CPU 完成。设备报错会重试当前片段，所有设备失败时保留原声并提示。
+
+RE-USE 是双向模型。听记按 460 毫秒分块，前后重叠 60 毫秒并交叉淡化，字幕会增加分块和计算延迟。首次编译可能较慢，加载期间最多暂存前 2 秒，超出后先录原声。处理跟不上录音时，积压超过 4 秒或 64 个待处理块会改用原声写入积压部分并提示。暂停、换麦和结束时会处理不足一块的尾音。设备缓存位于 `Models\ReuseCache`。
+
 ## 事件提醒
 
 在 **设置 → 课堂提醒** 下载 [Horizon Small v1.3](https://huggingface.co/Horizon-Labs/multilingual-zeroshot-small/tree/414e20d3dcea7913b217342cb7913bfde65a6537)（约 598 MB），或导入含 `onnx/model.onnx` 和 `tokenizer.json` 的本地目录。应用校验这两个文件后将它们安装到 `%LOCALAPPDATA%\TingNote\Models\Horizon-Small-v1.3`。便携包不带模型。缺少课堂模型时，转写和姓名、关注词匹配仍可工作。
@@ -57,6 +67,8 @@
 
 [GitHub Actions](https://github.com/lbdslbds/TingNote/actions) 在 Windows 上用 .NET 11 稳定版 SDK 以 Native AOT 编译测试工具和自包含的 win-x64 应用。云端只运行无模型测试，不下载模型、不使用真实密钥。打包脚本检查必需文件、拒绝携带模型或录音、生成 ZIP 和 SHA-256。
 
+本机没有 Visual C++ 工具链时，也可用 `dotnet publish TingNote.csproj -c Release -r win-x64 -p:Platform=x64 -p:PublishAot=false -o artifacts/portable-local` 生成含 .NET 运行时的本地版，随后在 PowerShell 7 运行 `./scripts/Package.ps1 -LocalRuntime`。输出为 `TingNote-win-x64-local.zip`，同样排除权重。默认发布流程仍检查 Native AOT。
+
 要在本机验证识别和 WAV 录音，下载同一次构建的 `TingNote-local-tests` 测试工具，解压后运行 `TingNote.Tests.exe --local "模型目录" "中文样例.wav" "英文样例.wav"`。输入为 16 kHz 单声道 16 位 PCM WAV。测试直接读取本地文件，不上传音频或模型。
 
 可用 `TingNote.Tests.exe --check-npu "模型目录" "样例.wav"` 验证 NPU 实际出字，使用 `--check-gpu` 验证 GPU。切到其他设备时检查会失败。使用 `TingNote.Tests.exe --stress-npu "模型目录" "单句样例.wav" 125` 或 `--stress-gpu` 连续转写并打印内存统计。
@@ -66,3 +78,5 @@
 详见 [构建流程](.github/workflows/windows.yml) 与 [第三方依赖](THIRD-PARTY-NOTICES.md)。
 
 本机可用 `TingNote.Tests.exe --check-horizon "Horizon 目录" "录音.json"` 回放已存转写，或用 `TingNote.Tests.exe --check-horizon "Horizon 目录" "X-ASR 目录" "录音.wav"` 验证两个模型一起工作。测试仅在本机输出结果，不改动录音库。
+
+用 `TingNote.Tests.exe --check-reuse "RE-USE 目录" NPU "样例.wav"` 验证降噪推理、处理耗时和加噪前后的信噪比，可将设备换成 `GPU` 或 `CPU`。用 `TingNote.Tests.exe --check-reuse-live "RE-USE 目录" "X-ASR 目录" "样例.wav"` 模拟录音中途关闭、再开启降噪，核对原声段、时长以及实时与回放转写。请使用几秒长的清晰人声。

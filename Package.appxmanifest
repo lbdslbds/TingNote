@@ -12,7 +12,7 @@
   <Identity
     Name="1EA8E5BE-860B-4836-A0EC-843339737C2B"
     Publisher="CN=lbdslbds"
-    Version="1.4.0.0" />
+    Version="1.5.0.0" />
 
   <mp:PhoneIdentity PhoneProductId="1EA8E5BE-860B-4836-A0EC-843339737C2B" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

@@ -13,6 +13,7 @@ public sealed record Preferences
     public List<string> Groups { get; init; } = [];
     public Dictionary<string, uint> GroupColors { get; init; } = [];
     public string MicrophoneId { get; init; } = "";
+    public bool NoiseReduction { get; init; }
     public string ModelDirectory { get; init; } = "";
     public string Keywords { get; init; } = "";
     public bool Notify { get; init; } = true;
@@ -80,6 +81,7 @@ public sealed class Library
     public string Root { get; }
     public string Models => Path.Combine(Root, "Models");
     public HorizonStore Horizon => new(Models);
+    public ReuseStore Reuse => new(Models);
     public string Recordings => Path.Combine(Root, "Recordings");
     public string Audio(Note note) => Path.Combine(Recordings, $"{note.Id:N}.wav");
     private string SettingsFile => Path.Combine(Root, "settings.json");
